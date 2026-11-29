@@ -85,6 +85,10 @@ def worker(files: list[str], a, cfg: dict, enc_cfg: dict, log, shard: int) -> pd
                                               xyz_cache[meta.subject])
             wall = time.time() - t1
             for m, ac in acc.items():
+                if "error" in ac:                       # 2026-11-29：这个模型在本 run 出错 → 不存 npz、记错误，其他模型照常
+                    rows.append(dict(run_id=meta.run_id, subject=meta.subject, model=m, status="error", error=ac["error"][:300]))
+                    log(f"[shard {shard}] ERR {meta.run_id}  {m}: {ac['error']}")
+                    continue
                 p = out_path(fm_root, m, meta)
                 p.parent.mkdir(parents=True, exist_ok=True)
                 tmp = p.with_name(p.stem + ".tmp.npz")

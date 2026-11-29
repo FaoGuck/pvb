@@ -44,6 +44,23 @@ def same(a, b):
     return all(np.array_equal(a[k], b[k]) for k in ("emb_sums", "emb_counts", "sim_sums", "sim_counts"))
 
 
+class Broken(encs.Encoder):
+    sfreq = 256.0
+
+    def embed(self, x, ctx):
+        raise IndexError("故意出错（模拟 C 里 PopT 的报错）")
+
+
+def test_extract_one_model_fails():
+    """2026-11-29：一个模型出错只影响它自己（C 里 PopT 出错让整个 run 的全部模型作废）。"""
+    x, stim = TO.make()
+    segs = obs.segment_table(stim, TO.SF, x.shape[1], TO.CFG)
+    acc = fm.owner_embed_accumulators(TO.FakeReader(x), TO.NAMES, list(range(len(TO.NAMES))), segs, TO.SF, TO.CFG,
+                                      {"spec": ENC["spec"], "broken": Broken()})
+    assert set(acc["broken"]) == {"error"} and "故意出错" in acc["broken"]["error"]
+    assert same(acc["spec"], emb_of(x, stim))
+
+
 def test_extract_tail_noise():
     x, stim = TO.make()
     a0 = emb_of(x, stim)
@@ -234,7 +251,8 @@ def test_eval_e2e(tmp: Path, cfg: dict):
 
 
 def main():
-    for f in [test_extract_tail_noise, test_extract_heldout_period, test_extract_masks_own_stim, test_laplacian_nearest2]:
+    for f in [test_extract_tail_noise, test_extract_heldout_period, test_extract_masks_own_stim, test_laplacian_nearest2,
+              test_extract_one_model_fails]:
         f(); print("OK", f.__name__)
     tmp = Path(tempfile.mkdtemp(prefix="pvb_p206_"))
     cfg = yaml.safe_load(open(CODE / "configs/datasets/p_d5_ds004080.yaml", encoding="utf-8"))

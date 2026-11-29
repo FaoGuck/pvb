@@ -43,7 +43,7 @@ def owner_embed_accumulators(reader, chans: list[str], picks: list[int], segs: p
     ci = {c: i for i, c in enumerate(chans)}
     n_o, n_ch = len(owners), len(chans)
     st = {m: dict(emb=None, ec=np.zeros((n_o, n_ch), np.int32), sim=np.zeros((n_o, n_ch, n_ch)),
-                  sc=np.zeros((n_o, n_ch, n_ch), np.int32), nseg=np.zeros(n_o, np.int32), sec=0.0, n_chseg=0)
+                  sc=np.zeros((n_o, n_ch, n_ch), np.int32), nseg=np.zeros(n_o, np.int32), sec=0.0, n_chseg=0, err=None)
           for m in encoders}
     t_read = 0.0
     for r in segs.itertuples(index=False):
@@ -60,11 +60,18 @@ def owner_embed_accumulators(reader, chans: list[str], picks: list[int], segs: p
         o = oi[r.owner_pair]
         cache = {}
         for m, enc in encoders.items():
+            s = st[m]
+            if s["err"] is not None:                    # 这个模型在本 run 已经出过错：不再调用，其他模型照常
+                continue
             t0 = time.time()
             if enc.sfreq not in cache:
                 cache[enc.sfreq] = resample(xv, sfreq, enc.sfreq).astype(np.float32)
-            E = np.asarray(enc.embed(cache[enc.sfreq], ctx), np.float64)          # (n_valid, D)
-            s = st[m]
+            try:                                        # 2026-11-29：一个模型出错不连累其他模型（C 的 PopT 报错让整个 run 作废）
+                E = np.asarray(enc.embed(cache[enc.sfreq], ctx), np.float64)      # (n_valid, D)
+            except Exception as e:  # noqa: BLE001
+                import traceback
+                s["err"] = f"{e!r}"[:300] + " | " + traceback.format_exc()[-800:].replace("\n", " / ")
+                continue
             if s["emb"] is None:
                 s["emb"] = np.zeros((n_o, n_ch, E.shape[1]))
             ok = np.isfinite(E).all(axis=1)
@@ -84,6 +91,9 @@ def owner_embed_accumulators(reader, chans: list[str], picks: list[int], segs: p
             s["sec"] += time.time() - t0
     out = {}
     for m, s in st.items():
+        if s["err"] is not None:                        # 出错的模型只返回错误信息（调用方不保存它的 npz）
+            out[m] = dict(error=s["err"])
+            continue
         D = 0 if s["emb"] is None else s["emb"].shape[2]
         out[m] = dict(owners=np.array(owners), channels=np.array(chans),
                       emb_sums=(s["emb"] if D else np.zeros((n_o, n_ch, 0))).astype(np.float32), emb_counts=s["ec"],

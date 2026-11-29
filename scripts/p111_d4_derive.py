@@ -72,15 +72,21 @@ def downsample_segments(x: np.ndarray, bounds: np.ndarray, q: int, pad: int) -> 
 
 
 # ---------- 下载 ----------
-def fetch(base: str, src: str, dst: Path, aws: str) -> float:
+def fetch(base: str, src: str, dst: Path, aws: str, timeout_s: float = 600, tries: int = 2) -> float:
+    """2026-11-29：每次 aws s3 cp 加超时。pvb-p111-chain-d4-1 的 b06–b12 因外网中断卡在同一个 run 的下载上，
+    每批干等到外层 timeout 150m 被杀（7 批只多做了 14 个 run）。现在单个文件超时 → 重试 → 仍失败就抛出，由主循环判断是否提前收尾。"""
     t0 = time.time()
     for suf in SUFFIXES:
         p = dst / (base + suf)
         p.parent.mkdir(parents=True, exist_ok=True)
-        for k in range(3):
-            r = subprocess.run([aws, "s3", "cp", "--no-sign-request", "--only-show-errors", f"{src}/{base}{suf}", str(p)])
-            if r.returncode == 0 and p.is_file():
-                break
+        for k in range(tries):
+            try:
+                r = subprocess.run([aws, "s3", "cp", "--no-sign-request", "--only-show-errors", f"{src}/{base}{suf}", str(p)],
+                                   timeout=timeout_s)
+                if r.returncode == 0 and p.is_file():
+                    break
+            except subprocess.TimeoutExpired:
+                pass
             time.sleep(30)
         else:
             if suf != "_eeg.json":
@@ -255,16 +261,28 @@ def main():
     infos = []
     pool = cf.ThreadPoolExecutor(max_workers=1)
     fut = None
+    dl_timeout = float(cfg["p111"].get("dl_timeout_s", 600))
+    max_dl_fail = int(cfg["p111"].get("max_consecutive_dl_fail", 2))
+    n_dl_fail = 0
+    stop_net = False
     if todo and not a.local_dir:
-        fut = pool.submit(fetch, todo[0], cfg["source"], root, a.aws)
+        fut = pool.submit(fetch, todo[0], cfg["source"], root, a.aws, dl_timeout)
     for i, b in enumerate(todo):
         t0 = time.time()
+        cur, fut = fut, None                                        # 2026-11-29：先取下当前 run 的下载，失败也不会留给下一轮
+        dl_err = None
         try:
-            dl = fut.result() if fut is not None else 0.0
-            fut = None
-            # 预取下一个（只在时间预算内开始）
-            if not a.local_dir and i + 1 < len(todo) and time.time() - t_start < budget:
-                fut = pool.submit(fetch, todo[i + 1], cfg["source"], root, a.aws)
+            dl = cur.result() if cur is not None else 0.0
+        except Exception as e:  # noqa: BLE001
+            dl, dl_err = 0.0, e
+        n_dl_fail = n_dl_fail + 1 if dl_err is not None else 0
+        stop_net = n_dl_fail >= max_dl_fail                         # 连续下载失败 = 外网中断：本批提前收尾，下一批再试
+        try:
+            # 预取下一个（只在时间预算内、外网正常时开始）
+            if not a.local_dir and i + 1 < len(todo) and time.time() - t_start < budget and not stop_net:
+                fut = pool.submit(fetch, todo[i + 1], cfg["source"], root, a.aws, dl_timeout)
+            if dl_err is not None:
+                raise dl_err
             info = process_run(root, b, cfg, data)
             info.update(download_s=dl, process_s=time.time() - t0)
             infos.append(info)
@@ -279,9 +297,11 @@ def main():
             if not a.local_dir:
                 for f in glob.glob(str(root / (b + "*"))):
                     os.remove(f)                                    # 原始文件不保留（共享规则第 5 条）
-        if not a.local_dir and fut is None:                         # 没有预取下一个 = 做完了或时间预算用完
+        if not a.local_dir and fut is None:                         # 没有预取下一个 = 做完了、时间预算用完或外网中断
             if i + 1 < len(todo):
-                log(f"[P111] 时间预算用完（{(time.time() - t_start) / 60:.0f} min），剩 {len(todo) - i - 1} 个留给下一批")
+                why = f"外网下载连续失败 {n_dl_fail} 次（单文件超时 {dl_timeout:.0f} s）" if stop_net else \
+                    f"时间预算用完（{(time.time() - t_start) / 60:.0f} min）"
+                log(f"[P111] {why}，剩 {len(todo) - i - 1} 个留给下一批")
             break
     pool.shutdown(wait=True)
     cols = ["base", "ok_len", "ok_corr", "corr_min", "h5_mib", "error"]

@@ -227,9 +227,13 @@ class PopTEnc(Encoder):
         self._m: dict = {}
         self.n_reset = -1 if random_init else 0
 
+    COORD_OFFSET = 200
+    max_len = 5000                                      # 预训练配置的 max_len（每个坐标轴的位置编码表长度）
+
     def _model(self, n):
         if n not in self._m:
             self._m[n], _ = load_braindecode(self.cls, self.path, self.dev, self.rand, self.seed, n_chans=n)
+            self.max_len = int(self._m[n].get_config().get("max_len", self.max_len))
         return self._m[n]
 
     def embed(self, x, ctx):
@@ -241,8 +245,10 @@ class PopTEnc(Encoder):
         t = self.torch
         kw = {}
         if self.coords == "mni" and ctx.get("xyz") is not None:
-            xyz = np.nan_to_num(ctx["xyz"][ok])
-            kw["coords"] = t.from_numpy(xyz[None].astype(np.float32)).to(self.dev)
+            # 2026-11-29：forward 的 coords 是位置编码表的整数下标（table[coords]，C 的 pvb-p206c-gate-1 因传浮点报 IndexError）。
+            # MNI mm 四舍五入到整数 mm，统一加 COORD_OFFSET 变成非负（MNI 各轴在 ±150 mm 内），所有患者同一个偏移
+            xyz = np.rint(np.nan_to_num(ctx["xyz"][ok])).astype(np.int64) + self.COORD_OFFSET
+            kw["coords"] = t.from_numpy(np.clip(xyz, 0, self.max_len - 1)[None]).to(self.dev)
         with t.no_grad():
             f = self._model(int(ok.sum()))(t.from_numpy(F[ok][None]).to(self.dev), return_features=True, **kw)
         tok = f["tokens"][0]

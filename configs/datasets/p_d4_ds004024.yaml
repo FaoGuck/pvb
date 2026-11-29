@@ -49,3 +49,5 @@ p111:
     chunk_s: 10                   # 核对：取一段 10 s，派生值与“原始低通后抽取”的相关 ≥ min_corr
     min_corr: 0.99
   budget_min: 105                 # 一个任务最多花这么多分钟开始新的 run（之后收尾回传；exec_timeout 另留余量）
+  dl_timeout_s: 600               # 2026-11-29：单个文件一次 aws s3 cp 的超时（2 GB 约 200 s）；超时重试 1 次（pvb-p111-chain-d4-1 的 b06–b12 因外网中断卡死）
+  max_consecutive_dl_fail: 2      # 连续这么多个 run 下载失败 = 外网中断 → 本批提前收尾回传，下一批再试

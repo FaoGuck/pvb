@@ -51,3 +51,35 @@ p111:
   budget_min: 105                 # 一个任务最多花这么多分钟开始新的 run（之后收尾回传；exec_timeout 另留余量）
   dl_timeout_s: 600               # 2026-11-29：单个文件一次 aws s3 cp 的超时（2 GB 约 200 s）；超时重试 1 次（pvb-p111-chain-d4-1 的 b06–b12 因外网中断卡死）
   max_consecutive_dl_fail: 2      # 连续这么多个 run 下载失败 = 外网中断 → 本批提前收尾回传，下一批再试
+
+# ---- P112：D4 的 MEP 目标与质控（🔒 2026-11-29 锁定，00 第 14 节；docs/07_P112设计草案.md v1.0） ----
+p112:
+  emg_artifact:                   # 逐试验拟合并减去 TMS 伪迹的指数拖尾
+    fit_ms: [[5, 15], [55, 80]]   # 拟合区（避开 0–5 ms 脉冲饱和与 MEP 窗口）
+    t0_ms: 5                      # y = c + A·exp(−(t − t0)/τ)
+    tau_ms: [1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 80, .inf]   # .inf = 只减常数
+  mep_window_ms: [15, 55]         # 主分析（CON031 的 MEP 正相在 40 ms 之外）
+  sensitivity:                    # 都报告
+    S1: {correct: false, window_ms: [20, 40]}   # = D1 / P110
+    S2: {correct: true, window_ms: [20, 40]}
+  validation:                     # 运行时先做、不看目标：非目标导联
+    noise_ms: [-80, -40]          # 脉冲前同长（40 ms）窗口的噪声峰峰值
+    max_ratio: 1.5                # 每 run：校正后窗口峰峰值中位数 ÷ 噪声中位数
+    min_frac_runs: 0.9            # 满足的 run ≥ 90 %，否则只回传验证报告
+  intensity_main: [100]           # 主分析与 G0-T1 ② 只用 100 % rMT（run 01–06）；110 % 作敏感性
+  side_min_ratio: 2.0             # 两侧比 < 2 的 run 按同会话奇偶规律补判，不符合 → 侧不明、不用
+  presence_uv: 50                 # 出现率阈值（只报告）
+  presence_sensitivity_min: 0.3   # 敏感性：去掉出现率 < 0.3 的人
+  qc:                             # 与 D1 S5 相同
+    pre_window_ms: [-25, -5]
+    pre_pp_max_uv: 50
+    mep_mad: {column: mep_resid, k: 3.0, scale: 1.4826}
+    detrend_window: 51
+    guard_s: 0.9
+    eeg_ptp_max_uv: 150
+    eeg_ignore_channels: [Fp1, Fp2]
+    max_bad_frac: 0.2             # 坏导占比 > 20 % 的会话整体剔除
+  bad_channels:                   # = D1 的 S3（d1_ds002094.yaml epoch.bad_channels）；用同一会话第一个 rest run
+    source: first_rest_run_of_session
+    flat_uv: 0.5
+    robust_z: 4.0

@@ -215,6 +215,14 @@ def logistic_all_newton(Ztr, Ytr, Zte, lambdas: torch.Tensor, iters: int, tol: f
 
 
 # ---------- 嵌套留一 block 交叉验证 ----------
+def select_tie_largest(score: torch.Tensor, hp: torch.Tensor, tol: float) -> torch.Tensor:
+    """score：A × C（越大越好），hp：A 个 λ。每列在“分数 ≥ 该列最大值 − tol”的 λ 里取**最大的 λ**（最保守）。
+    2026-11-29（00 第 14 节 P112 ⑦）：P101 里 AUC 在近乎打平的 λ 之间被 1e-5 级数值差翻转；tol = 1e-4。"""
+    ok = score >= score.max(dim=0, keepdim=True).values - tol
+    cand = torch.where(ok, hp[:, None].expand_as(score), torch.full_like(score, -float("inf")))
+    return torch.argmax(cand, 0)
+
+
 def nested_lobo(X: np.ndarray, Y: np.ndarray, blocks: np.ndarray, task: str, cfg: dict,
                 pca: int | None, dev: torch.device, boost_cols=None) -> dict:
     """X: n × p；Y: n × C（第 0 列真实目标）。返回 {'pred': n × C 外层测试预测, 'metric': C, 'chosen': 每折的超参下标}。"""
@@ -225,6 +233,7 @@ def nested_lobo(X: np.ndarray, Y: np.ndarray, blocks: np.ndarray, task: str, cfg
         hp = torch.as_tensor(grid(cfg["ridge"]["alphas"]), dtype=dt, device=dev)
         fit = lambda a, b, c: ridge_all(a, b, c, hp)  # noqa: E731
         inner_metric = cfg["ridge"].get("inner_metric", "mse")
+        tie_tol = None                                             # 打平规则只对分类
     else:
         hp = torch.as_tensor(grid(cfg["logistic"]["lambdas"]), dtype=dt, device=dev)
         iters = int(cfg["logistic"].get("newton_iters", 25))
@@ -237,6 +246,7 @@ def nested_lobo(X: np.ndarray, Y: np.ndarray, blocks: np.ndarray, task: str, cfg
         else:
             raise ValueError(solver)
         inner_metric = cfg["logistic"].get("inner_metric", "auc")
+        tie_tol = cfg["logistic"].get("tie_tol")                   # None = 原来的 argmax（P101 回归）
 
     n, C = Y.shape
     pred = torch.empty(n, C, dtype=dt, device=dev)
@@ -260,7 +270,10 @@ def nested_lobo(X: np.ndarray, Y: np.ndarray, blocks: np.ndarray, task: str, cfg
             score = auc_cols(inner_pred, Ytr)
         else:
             raise ValueError(inner_metric)
-        best = torch.argmax(score, 0)                             # C
+        if task != "regression" and tie_tol is not None:
+            best = select_tie_largest(score, hp, tie_tol)         # 2026-11-29 打平规则（00 第 14 节 P112 ⑦）
+        else:
+            best = torch.argmax(score, 0)                         # C（tie_tol 未设置时与 S2R 505b298 逐位相同）
         Ztr, Zte = standardize(Xt_[tr], Xt_[te], pca, boost_cols)
         outer_all = fit(Ztr, Ytr, Zte)                            # A × n_te × C
         pred[te] = outer_all[best, :, torch.arange(C, device=dev)].T

@@ -127,6 +127,38 @@ def _fit_predict(Xtr, ytr, Xte, C, task: str = "clf", n_hi: int = 0, n_pc: int =
     return m.predict_proba(sc.transform(Xte))[:, 1]
 
 
+def _hi_transform(Htr, Hte, n_pc: int):
+    """高维块的“缺失值中位数填补 → 标准化 → PCA”，只在 Htr 上拟合（与 _fit_predict 里的同一段逐位相同）。
+    2026-11-30：抽出来是为了在 cv_predict 里按“外层折 × 内层留出”缓存——它与 C / α、特征组合都无关。"""
+    Htr = np.asarray(Htr, np.float64); Hte = np.asarray(Hte, np.float64)
+    med = np.nanmedian(Htr, axis=0)
+    med = np.where(np.isfinite(med), med, 0.0)
+    Htr = np.where(np.isfinite(Htr), Htr, med); Hte = np.where(np.isfinite(Hte), Hte, med)
+    n_hi = Htr.shape[1]
+    sh = StandardScaler().fit(Htr)
+    k = int(min(n_pc, n_hi, len(Htr) - 1))
+    pca = PCA(n_components=k, svd_solver="randomized" if k < min(len(Htr), n_hi) // 2 else "full",
+              random_state=0).fit(sh.transform(Htr))
+    return pca.transform(sh.transform(Htr)), pca.transform(sh.transform(Hte))
+
+
+def _fit_predict_z(Ltr, ytr, Lte, Ztr, Zte, C, task: str = "clf"):
+    """低维块原样（缺失值按训练集中位数填补）+ 已变换好的高维块 Z → 整体标准化 → 预测头。与 _fit_predict 逐位相同。"""
+    Ltr = np.asarray(Ltr, np.float64); Lte = np.asarray(Lte, np.float64)
+    if Ltr.shape[1]:
+        med = np.nanmedian(Ltr, axis=0)
+        med = np.where(np.isfinite(med), med, 0.0)
+        Ltr = np.where(np.isfinite(Ltr), Ltr, med); Lte = np.where(np.isfinite(Lte), Lte, med)
+    if len(np.unique(ytr)) < 2:
+        return np.full(len(Lte), float(np.mean(ytr)))
+    Xtr, Xte = np.hstack([Ltr, Ztr]), np.hstack([Lte, Zte])
+    sc = StandardScaler().fit(Xtr)
+    if task == "reg":
+        return Ridge(alpha=C).fit(sc.transform(Xtr), ytr).predict(sc.transform(Xte))
+    m = LogisticRegression(C=C, max_iter=2000).fit(sc.transform(Xtr), ytr)
+    return m.predict_proba(sc.transform(Xte))[:, 1]
+
+
 def safe_spearman(y, s) -> float:
     y, s = np.asarray(y, float), np.asarray(s, float)
     ok = np.isfinite(y) & np.isfinite(s)
@@ -143,12 +175,14 @@ def safe_auc(y, s) -> float:
 def cv_predict(units: pd.DataFrame, fold_of_pair: dict, pool: ObsPool | None, sets: list[str], cfg_b: dict,
                fixed_C: dict | None = None, b2_pair_map: dict | None = None, target: str = "n1_detected",
                task: str = "clf", source: pd.DataFrame | None = None, feature_sets: dict | None = None,
-               extra=None, pca_blocks: tuple = (), n_pc: int = 0) -> tuple[dict, dict]:
+               extra=None, pca_blocks: tuple = (), n_pc: int = 0, cache_hi: bool = True) -> tuple[dict, dict]:
     """外层 K 折（按刺激对的折）。返回 {set: 每个单位的预测分数}、{(set, fold): 选中的 C（或 α）}。
     task = clf（P205，目标 N1 有无，按 AUROC 选 C，网格 cfg_b["C_grid"]）/ reg（P205b，连续目标，按 Spearman 选 α，
     网格 cfg_b["alpha_grid"]）。source = B1 的标签来源（默认 units 本身；P205b 传 P205 的全部评估单位）。
     P206（2026-11-27；默认值下行为不变）：feature_sets = {set: [块名…]}（默认 FEATURE_SETS）；extra 见 build_features；
-    pca_blocks 里的块排在最后，在预测头里只在训练集上 PCA 到 n_pc 维（_fit_predict）。"""
+    pca_blocks 里的块排在最后，在预测头里只在训练集上 PCA 到 n_pc 维（_fit_predict）。
+    cache_hi（2026-11-30）：高维块的“填补 → 标准化 → PCA”只取决于训练行，与 C / α 和特征组合无关 → 每个“外层折 × 内层留出”
+    只算一次（_hi_transform + _fit_predict_z），结果与 cache_hi=False（原来的逐次重算）逐位相同（tests/test_t2_p206.py 核对）。"""
     FS = FEATURE_SETS if feature_sets is None else feature_sets
     fold = units.stim_pair.map(fold_of_pair).to_numpy()
     reg = task == "reg"
@@ -172,11 +206,40 @@ def cv_predict(units: pd.DataFrame, fold_of_pair: dict, pool: ObsPool | None, se
         gs = sorted(tr_parts)
         ytr = np.concatenate([y[fold == g] for g in gs])
         gtr = np.concatenate([np.full((fold == g).sum(), g) for g in gs])
+        Zc: dict = {}                                      # 2026-11-30：高维块的变换缓存，键 = (块名…, 内层留出 h 或 "out")
         for s in sets:
-            cols = [c for c in FS[s] if c not in pca_blocks] + [c for c in FS[s] if c in pca_blocks]
-            n_hi = sum(Fte[c].shape[1] for c in cols if c in pca_blocks)
-            Xtr = np.concatenate([np.hstack([tr_parts[g][c] for c in cols]) for g in gs])
-            Xte = np.hstack([Fte[c] for c in cols])
+            lo_cols = [c for c in FS[s] if c not in pca_blocks]
+            hi_cols = [c for c in FS[s] if c in pca_blocks]
+            cols = lo_cols + hi_cols
+            n_hi = sum(Fte[c].shape[1] for c in hi_cols)
+            use_z = cache_hi and n_hi > 0 and n_pc > 0
+            if use_z:
+                Ltr = np.concatenate([np.hstack([tr_parts[g][c] for c in lo_cols] or [np.zeros(((fold == g).sum(), 0))])
+                                      for g in gs])
+                Lte = np.hstack([Fte[c] for c in lo_cols] or [np.zeros((te.sum(), 0))])
+                Htr = np.concatenate([np.hstack([tr_parts[g][c] for c in hi_cols]) for g in gs])
+                Hte = np.hstack([Fte[c] for c in hi_cols])
+
+                def zz(h, _key=tuple(hi_cols), _Htr=Htr, _Hte=Hte):
+                    k = (_key, h)
+                    if k not in Zc:
+                        if h == "out":
+                            Zc[k] = _hi_transform(_Htr, _Hte, n_pc)
+                        else:
+                            Zc[k] = _hi_transform(_Htr[gtr != h], _Htr[gtr == h], n_pc)
+                    return Zc[k]
+
+                def fitp(trm, vam, c, h, _Ltr=Ltr, _zz=zz):
+                    if len(np.unique(ytr[trm])) < 2:       # 与 _fit_predict 相同：常数预测，且不去算 PCA
+                        return np.full(int(np.sum(vam)), float(np.mean(ytr[trm])))
+                    Ztr_, Zva_ = _zz(h)
+                    return _fit_predict_z(_Ltr[trm], ytr[trm], _Ltr[vam], Ztr_, Zva_, c, task)
+            else:
+                Xtr = np.concatenate([np.hstack([tr_parts[g][c] for c in cols]) for g in gs])
+                Xte = np.hstack([Fte[c] for c in cols])
+
+                def fitp(trm, vam, c, h, _Xtr=Xtr, _n_hi=n_hi):
+                    return _fit_predict(_Xtr[trm], ytr[trm], _Xtr[vam], c, task, _n_hi, n_pc)
             if fixed_C is not None:
                 C = fixed_C[(s, f)]
             else:
@@ -187,14 +250,18 @@ def cv_predict(units: pd.DataFrame, fold_of_pair: dict, pool: ObsPool | None, se
                         tr_h, va_h = gtr != h, gtr == h
                         if reg:
                             if va_h.sum() >= 3 and tr_h.sum() >= 3:
-                                sc.append(safe_spearman(ytr[va_h], _fit_predict(Xtr[tr_h], ytr[tr_h], Xtr[va_h], c, task,
-                                                                                n_hi, n_pc)))
+                                sc.append(safe_spearman(ytr[va_h], fitp(tr_h, va_h, c, h)))
                         elif 0 < ytr[va_h].sum() < va_h.sum() and 0 < ytr[tr_h].sum() < tr_h.sum():
-                            sc.append(safe_auc(ytr[va_h], _fit_predict(Xtr[tr_h], ytr[tr_h], Xtr[va_h], c, task,
-                                                                       n_hi, n_pc)))
+                            sc.append(safe_auc(ytr[va_h], fitp(tr_h, va_h, c, h)))
                     v = np.nanmean(sc) if np.isfinite(sc).any() else -np.inf
                     if v > best:
                         best, C = v, c
             chosen[(s, f)] = C
-            pred[s][te] = _fit_predict(Xtr, ytr, Xte, C, task, n_hi, n_pc)
+            if use_z and len(np.unique(ytr)) < 2:
+                pred[s][te] = np.full(int(te.sum()), float(np.mean(ytr)))
+            elif use_z:
+                Ztr_o, Zte_o = zz("out")
+                pred[s][te] = _fit_predict_z(Ltr, ytr, Lte, Ztr_o, Zte_o, C, task)
+            else:
+                pred[s][te] = _fit_predict(Xtr, ytr, Xte, C, task, n_hi, n_pc)
     return pred, chosen

@@ -193,6 +193,26 @@ def test_eval_no_leak(lab, el, pairs, acc, ea, cfg):
     print("eval no-leak OK", int(f0.sum()), "个测试折单位")
 
 
+def test_cache_identical(lab, el, pairs, acc, ea, cfg):
+    """2026-11-30：cv_predict 的高维块缓存（cache_hi=True）与原来逐次重算（False）逐位相同——回归与分类、三个特征组合、选中的 C / α。"""
+    thr = fo.adjacency_threshold(el[["x", "y", "z"]].to_numpy(float), cfg["folds"]["adjacent_factor"])
+    u = lab[fo.eval_mask(lab, el, thr)].reset_index(drop=True)
+    fold_of = fo.assign_folds(pairs, cfg["folds"]["k"], cfg["folds"]["seed"])
+    pool = bl.ObsPool([acc])
+    FS = {"M": ["Mh", "Ms"], "B0+M": ["B0", "Mh", "Ms"], "B3+M": ["B0", "B1", "B2", "Mh", "Ms"]}
+    kw = dict(feature_sets=FS, extra=fm.make_extra(fm.EmbedPool([ea])), pca_blocks=("Mh",), n_pc=8)
+    r = u[u.n1_detected].reset_index(drop=True)
+    r = r.assign(amp_log=np.log(np.maximum(-r.winmin_uv.to_numpy(), 1.0)))
+    cb = {**cfg["baselines"], **cfg["amplitude"]}
+    for units, task, c, extra in [(r, "reg", cb, dict(target="amp_log", task="reg", source=u)), (u, "clf", cfg["baselines"], {})]:
+        a = bl.cv_predict(units, fold_of, pool, list(FS), c, cache_hi=True, **extra, **kw)
+        b = bl.cv_predict(units, fold_of, pool, list(FS), c, cache_hi=False, **extra, **kw)
+        assert a[1] == b[1], (task, "选中的 C / α 不同")
+        for s in FS:
+            assert np.array_equal(a[0][s], b[0][s], equal_nan=True), (task, s)
+    print("cache identical OK（回归、分类 × 3 个组合）")
+
+
 def env_for(data, out):
     return {**os.environ, "PRJ_CODE": str(CODE), "PRJ_DATA": str(data), "PRJ_OUT": str(out), "PRJ_GIT": "simtest",
             "PRJ_RUN_ID": "sim", "MKL_NUM_THREADS": "1"}
@@ -258,6 +278,7 @@ def main():
     cfg = yaml.safe_load(open(CODE / "configs/datasets/p_d5_ds004080.yaml", encoding="utf-8"))
     lab, el, pairs, acc, ea = make_eval(tmp / "nl/data")
     test_eval_no_leak(lab, el.copy(), pairs, acc, ea, cfg)
+    test_cache_identical(lab, el.copy(), pairs, acc, ea, cfg)
     test_extract_e2e(tmp)
     test_eval_e2e(tmp, cfg)
     print("ALL OK", tmp)

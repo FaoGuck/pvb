@@ -74,16 +74,23 @@ def load_subject(sub: str, cfg: dict, data: Path):
     return u, pool, pairs, fold_of
 
 
-def run_subject(sub: str, cfg: dict, data: Path, models: list[str]):
+KEYS = ["subject", "unit", "stim_pair", "channel", "dist_mm", "fold"]
+
+
+def run_part(sub: str, cfg: dict, data: Path, part: str):
+    """一名患者的一部分：part = "baseline"（上限 + 基线 B0 / B0+B2 / B3）或一个模型名（M / B0+M / B3+M）。
+    2026-11-30：按“患者 × 部分”并行（原来一个进程串行跑完一名患者的全部模型，C 里每人 28–57 min）。
+    每部分都从头读同一份评估集与折（确定性），所以结果与串行时相同。返回 (info, rows, PR, PC, msg)。"""
     t0 = time.time()
     pc = cfg["p206"]
     cb_clf, cb_reg = cfg["baselines"], {**cfg["baselines"], **cfg["amplitude"]}
     u, pool, pairs, fold_of = load_subject(sub, cfg, data)
     n_ne = len(set(fold_of[p] for p in u.stim_pair.unique()))
     min_ne = cfg["folds"].get("min_nonempty_folds", cfg["folds"]["k"])
-    info = dict(subject=sub, n_units=len(u), n_pairs=u.stim_pair.nunique())
+    info = dict(subject=sub, part=part, n_units=len(u), n_pairs=u.stim_pair.nunique())
     if n_ne < min_ne:                                   # 2026-11-27 排除规则（00 第 14 节）
         return {**info, "note": f"不可评估：非空折 {n_ne} < {min_ne}"}, [], None, None, f"SKIP {sub} 非空折 {n_ne} < {min_ne}"
+    u = u.assign(unit=np.arange(len(u)))
     r = u[u.n1_detected.astype(bool)].reset_index(drop=True)
     r = r.assign(amp_log=amp_target(r.winmin_uv))
     info["n_resp"] = len(r)
@@ -106,36 +113,59 @@ def run_subject(sub: str, cfg: dict, data: Path, models: list[str]):
             for b, v in zip(bins, fm.auc_by_distance(y, preds_c[s], u.dist_mm, pc["dist_edges"])):
                 add(model, s, b, v, u.stim_pair.nunique(), len(u))
 
-    wp_c, n_wpc = fm.within_pair_spearman(r, r.winmin_odd_uv, r.winmin_even_uv, pc["within_pair_min"])
-    add("ceiling", "split_half", MAIN, bl.safe_spearman(r.winmin_odd_uv, r.winmin_even_uv), r.stim_pair.nunique(), len(r))
-    add("ceiling", "split_half", SECOND, wp_c, n_wpc, len(r))
-    add("ceiling", "split_half", "auroc", ceiling_auc(u), u.stim_pair.nunique(), len(u))
-    pr, _ = bl.cv_predict(r, fold_of, pool, BASE_SETS, cb_reg, target="amp_log", task="reg", source=u)
-    pcl, _ = bl.cv_predict(u, fold_of, pool, BASE_SETS, cb_clf)
-    score("baseline", pr, pcl, BASE_SETS)
-    PR = r[["subject", "stim_pair", "channel", "dist_mm", "amp_log"]].assign(
-        fold=r.stim_pair.map(fold_of), **{f"baseline|{s}": pr[s] for s in BASE_SETS})
-    PC = u[["subject", "stim_pair", "channel", "dist_mm", "n1_detected"]].assign(
-        fold=u.stim_pair.map(fold_of), **{f"baseline|{s}": pcl[s] for s in BASE_SETS})
-    notes = []
-    for m in models:
-        files = sorted(glob.glob(str(data / pc["fm_dir"] / m / sub / "*_emb.npz")))
+    PR = r.assign(fold=r.stim_pair.map(fold_of))[KEYS + ["amp_log"]]
+    PC = u.assign(fold=u.stim_pair.map(fold_of))[KEYS + ["n1_detected"]]
+    if part == "baseline":
+        wp_c, n_wpc = fm.within_pair_spearman(r, r.winmin_odd_uv, r.winmin_even_uv, pc["within_pair_min"])
+        add("ceiling", "split_half", MAIN, bl.safe_spearman(r.winmin_odd_uv, r.winmin_even_uv), r.stim_pair.nunique(), len(r))
+        add("ceiling", "split_half", SECOND, wp_c, n_wpc, len(r))
+        add("ceiling", "split_half", "auroc", ceiling_auc(u), u.stim_pair.nunique(), len(u))
+        pr, _ = bl.cv_predict(r, fold_of, pool, BASE_SETS, cb_reg, target="amp_log", task="reg", source=u)
+        pcl, _ = bl.cv_predict(u, fold_of, pool, BASE_SETS, cb_clf)
+        score("baseline", pr, pcl, BASE_SETS)
+        PR = PR.assign(**{f"baseline|{s}": pr[s] for s in BASE_SETS})
+        PC = PC.assign(**{f"baseline|{s}": pcl[s] for s in BASE_SETS})
+        v = {(x["model"], x["feature_set"], x["metric"]): x["value"] for x in rows}
+        msg = (f"OK  {sub}  baseline  单位 {len(u)}（有 N1 {len(r)}）  题B 上限 {v[('ceiling', 'split_half', MAIN)]:.3f}  "
+               f"B0 {v[('baseline', 'B0', MAIN)]:.3f}  B3 {v[('baseline', 'B3', MAIN)]:.3f}")
+    else:
+        files = sorted(glob.glob(str(data / pc["fm_dir"] / part / sub / "*_emb.npz")))
         if not files:
-            notes.append(f"{m}: 没有表征文件"); continue
+            return {**info, "note": f"{part}: 没有表征文件"}, [], None, None, f"MISS {sub} {part}: 没有表征文件"
         ep = fm.EmbedPool([dict(np.load(f, allow_pickle=False)) for f in files])
         kw = dict(feature_sets=FS, extra=fm.make_extra(ep), pca_blocks=("Mh",), n_pc=int(pc["n_pc"]))
         prm, _ = bl.cv_predict(r, fold_of, pool, list(M_SETS), cb_reg, target="amp_log", task="reg", source=u, **kw)
         pcm, _ = bl.cv_predict(u, fold_of, pool, list(M_SETS), cb_clf, **kw)
-        score(m, prm, pcm, list(M_SETS))
-        PR = PR.assign(**{f"{m}|{s}": prm[s] for s in M_SETS})
-        PC = PC.assign(**{f"{m}|{s}": pcm[s] for s in M_SETS})
-    info.update(note="; ".join(notes), seconds=round(time.time() - t0, 1))
-    v = {(x["model"], x["feature_set"], x["metric"]): x["value"] for x in rows}
-    msg = (f"OK  {sub}  单位 {len(u)}（有 N1 {len(r)}）  题B 上限 {v[('ceiling', 'split_half', MAIN)]:.3f}  "
-           f"B0 {v[('baseline', 'B0', MAIN)]:.3f}  B3 {v[('baseline', 'B3', MAIN)]:.3f}  "
-           + "  ".join(f"{m}:B0+M {v[(m, 'B0+M', MAIN)]:.3f}" for m in models if (m, "B0+M", MAIN) in v)
-           + f"  {info['seconds']} s" + (f"  [{info['note']}]" if info["note"] else ""))
-    return info, rows, PR, PC, msg
+        score(part, prm, pcm, list(M_SETS))
+        PR = PR.assign(**{f"{part}|{s}": prm[s] for s in M_SETS})
+        PC = PC.assign(**{f"{part}|{s}": pcm[s] for s in M_SETS})
+        v = {(x["model"], x["feature_set"], x["metric"]): x["value"] for x in rows}
+        msg = f"OK  {sub}  {part}  B0+M {v[(part, 'B0+M', MAIN)]:.3f}  B3+M {v[(part, 'B3+M', MAIN)]:.3f}"
+    info.update(note="", seconds=round(time.time() - t0, 1))
+    return info, rows, PR, PC, msg + f"  {info['seconds']} s"
+
+
+def run_subject(sub: str, cfg: dict, data: Path, models: list[str]):
+    """串行版（本地调试用）：baseline + 各模型，合并成一份。"""
+    parts = [run_part(sub, cfg, data, p) for p in ["baseline"] + list(models)]
+    return merge_subject(sub, parts)
+
+
+def merge_subject(sub: str, parts: list):
+    """同一名患者各部分的结果合并：rows 相加；预测表按 KEYS 横向合并；info 取 baseline 部分并汇总备注与用时。"""
+    base = next((p for p in parts if p[0].get("part") == "baseline"), parts[0])
+    info = {k: v for k, v in base[0].items() if k != "part"}
+    notes = [p[0]["note"] for p in parts if p[0].get("note")]
+    info["note"] = "; ".join(dict.fromkeys(notes))
+    info["seconds"] = round(sum(p[0].get("seconds", 0) for p in parts), 1)
+    rows = [x for p in parts for x in p[1]]
+    PR = PC = None
+    for p in parts:
+        if p[2] is None:
+            continue
+        PR = p[2] if PR is None else PR.merge(p[2].drop(columns=["amp_log"]), on=KEYS, how="outer")
+        PC = p[3] if PC is None else PC.merge(p[3].drop(columns=["n1_detected"]), on=KEYS, how="outer")
+    return info, rows, PR, PC, "\n".join(p[4] for p in parts)
 
 
 def group_table(met: pd.DataFrame, models: list[str], alternative: str) -> pd.DataFrame:
@@ -180,16 +210,22 @@ def main():
     log = runs.Log(d)
     log(f"{EXP_ID}: 模型 {models}；{len(subs)} 名患者；n_pc {cfg['p206']['n_pc']}")
     I, M, PRs, PCs = [], [], [], []
-    with ProcessPoolExecutor(max_workers=max(1, min(a.procs, len(subs)))) as ex:
-        futs = {ex.submit(run_subject, s, cfg, data, models): s for s in subs}
+    jobs = [(s, p) for s in subs for p in ["baseline"] + models]     # 2026-11-30：按“患者 × 部分”并行
+    got: dict = {s: [] for s in subs}
+    with ProcessPoolExecutor(max_workers=max(1, min(a.procs, len(jobs)))) as ex:
+        futs = {ex.submit(run_part, s, cfg, data, p): (s, p) for s, p in jobs}
         for fu in as_completed(futs):
-            try:                                        # 逐患者容错
-                info, rows, pr, pcl, msg = fu.result()
+            s, p = futs[fu]
+            try:                                        # 逐部分容错
+                res = fu.result()
             except Exception as e:  # noqa: BLE001
-                info, rows, pr, pcl, msg = dict(subject=futs[fu], note=f"FAIL {e!r}"[:300]), [], None, None, f"FAIL {futs[fu]} {e!r}"
-            I.append(info); M += rows; log(msg)
-            if pr is not None:
-                PRs.append(pr); PCs.append(pcl)
+                res = (dict(subject=s, part=p, note=f"FAIL {p}: {e!r}"[:300]), [], None, None, f"FAIL {s} {p} {e!r}")
+            got[s].append(res); log(res[4])
+    for s in subs:
+        info, rows, pr, pcl, _ = merge_subject(s, got[s])
+        I.append(info); M += rows
+        if pr is not None:
+            PRs.append(pr); PCs.append(pcl)
     info = pd.DataFrame(I).sort_values("subject")
     info.to_csv(d / "subjects.tsv", sep="\t", index=False)
     met = pd.DataFrame(M)
@@ -222,7 +258,7 @@ def main():
     (d / "report.md").write_text("\n".join(rep) + "\n", encoding="utf-8")
     log("\n".join(rep))
     log(f"SUMMARY exp={EXP_ID} subjects={n_ev}/{len(subs)} models={','.join(models)} "
-        f"fail={int(info.get('note', pd.Series(dtype=str)).fillna('').str.startswith('FAIL').sum()) if 'note' in info else 0}")
+        f"fail={int(info.get('note', pd.Series(dtype=str)).fillna('').str.contains('FAIL').sum()) if 'note' in info else 0}")
     runs.mark_done(d)
 
 

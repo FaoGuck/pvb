@@ -83,3 +83,16 @@ p112:
     source: first_rest_run_of_session
     flat_uv: 0.5
     robust_z: 4.0
+
+# ---- T1 / D4 敏感性分析 S_val（🔒 2026-11-30 写死，00 第 14 节；在看任何 EEG–MEP 关系之前） ----
+# 规则：P112 伪迹校正验证未通过（非目标导联校正后 / 噪声 > 1.5）的 run 的全部试验在 S_val 里剔除；主分析不变。
+# 来源：out/runs/P112_d4_targets/20261130-0205_b89ec3e/validation.tsv；P113 起与主分析同时报告，判定只看主分析
+s_val:
+  max_ratio: 1.5
+  exclude_runs:                   # subject: [session_run, …]（与 data/t1/d4/targets/*_trials.parquet 的 run 列相同）
+    sub-CON001: [async14ms_07]
+    sub-CON006: [async14ms_05, async14ms_06]
+    sub-CON008: [async14ms_03, async4ms_11]
+    sub-CON009: [async4ms_01, async4ms_02, async4ms_03, async4ms_04, async4ms_05, async4ms_06]
+    sub-CON021: [async9ms_07]
+    sub-CON025: [async14ms_03, async14ms_07, async14ms_09]

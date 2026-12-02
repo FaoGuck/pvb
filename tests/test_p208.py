@@ -1,0 +1,118 @@
+"""P208（pvb/t2/p208.py）的模拟测试（2026-12-02）。python tests/test_p208.py（CPU，约 1–2 分钟）
+
+合成 3 名患者：30 个电极、15 个互不共用电极的刺激对（每折 3 对）；每个电极有一个潜在“组”（两种节律之一），
+log 幅度 = −距离 / 30 + 0.8 ×（记录电极与刺激电极同组）+ 噪声 → 只有看信号节律才能吃到“同组”这部分。
+  1. 跨患者方式 A（3 组、每组 1 人）跑通：测试折每个单位都有预测
+  2. 防泄漏：把测试患者 fold f 的 owner 段换成噪声、把 fold f 单位的目标打乱 → fold f 的预测逐位不变
+  3. 灵敏：把测试患者另一折（训练折）的 owner 段换成噪声 → 预测改变
+  4. 同一预测头接经典特征（这里没有观测池，只有 B0、B1）跑通
+  5. 患者内方式 B 跑通
+"""
+from __future__ import annotations
+
+import copy
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE))
+from pvb.t2 import folds as fo, p208  # noqa: E402
+
+SF, NT, NCH = 512.0, 1531, 30
+
+
+def make_patient(k: int) -> p208.Patient:
+    rng = np.random.default_rng(100 + k)
+    chans = [f"E{i:02d}" for i in range(1, NCH + 1)]
+    xyz = np.c_[np.arange(NCH) % 6 * 10.0, np.arange(NCH) // 6 * 10.0, np.zeros(NCH)] + rng.normal(0, 1, (NCH, 3))
+    grp = rng.integers(0, 2, NCH)
+    pairs = [f"{chans[2 * i]}-{chans[2 * i + 1]}" for i in range(NCH // 2)]
+    fold_of = fo.assign_folds(pairs, 5, 0)
+    rows = []
+    for p in pairs:
+        a, b = (chans.index(e) for e in p.split("-"))
+        for r in range(NCH):
+            if r in (a, b):
+                continue
+            d = float(np.linalg.norm(xyz[r] - 0.5 * (xyz[a] + xyz[b])))
+            same = float(grp[r] == grp[a])
+            rows.append(dict(stim_pair=p, channel=chans[r], dist_mm=d, amp_log=-d / 30 + 0.8 * same + rng.normal(0, 0.2),
+                             n1_detected=True, fold=fold_of[p]))
+    u = pd.DataFrame(rows)
+    u["winmin_uv"] = -np.exp(u.amp_log)                  # B1 要用（与 P205b 的目标 log(−winmin) 一致）
+    t = np.arange(NT) / SF
+    X, V, O = [], [], []
+    for p in pairs:
+        for _ in range(3):
+            ph = rng.uniform(0, 2 * np.pi, NCH)
+            f = np.where(grp == 0, 8.0, 30.0)
+            x = 50 * np.sin(2 * np.pi * f[:, None] * t[None] + ph[:, None]) + rng.normal(0, 10, (NCH, NT))
+            v = np.ones(NCH, bool)
+            for e in p.split("-"):
+                v[chans.index(e)] = False                 # owner 的刺激电极在自己的段里不可用（与 segment_valid 相同）
+            x[~v] = 0
+            X.append(x.astype(np.float16)); V.append(v); O.append(p)
+    return p208.Patient(sub=f"sub-SIM{k}", units=u, source=u, fold_of=fold_of, pool=None, channels=chans,
+                        seg_x=np.stack(X), seg_valid=np.stack(V), seg_owner=np.array(O), xyz=xyz)
+
+
+CFG = p208.TrainCfg(epochs=3, lr_head=3e-3, lr_enc=1e-3, patience=3, n_test_segments=2, seed=0)
+
+
+def run_A(P, G=0, f=0):
+    tt = p208.build_torch()
+    tt["torch"].use_deterministic_algorithms(True)
+    groups = {p.sub: i for i, p in enumerate(P)}
+    tr, va, te = p208.plans_cross_patient(P, groups, G, f, 0.2, 0)
+    ys = p208.target_stats(P, tr)
+    items = lambda plan: p208.make_items(P, plan, ys)  # noqa: E731
+    return p208.run_model(P, items(tr), items(va), items(te), lambda: tt["TinyEncoder"](16), 16, CFG, "cpu", log=lambda *_: None), te
+
+
+def test_all():
+    P = [make_patient(k) for k in range(3)]
+    pred, te = run_A(P)
+    n_te = int(te[0][2].sum())
+    got = [k for k in pred if k[0] == 0]
+    assert len(got) == n_te and np.isfinite([pred[k] for k in got]).all(), (len(got), n_te)
+    print(f"  1 ✓ 方式 A：测试折 {n_te} 个单位都有预测")
+
+    Q = copy.deepcopy(P)
+    q = Q[0]
+    f0 = q.seg_fold == 0
+    q.seg_x[f0] = np.random.default_rng(9).normal(0, 300, q.seg_x[f0].shape).astype(np.float16)
+    m = (q.units.fold == 0).to_numpy()
+    q.units.loc[m, "amp_log"] = np.random.default_rng(8).permutation(q.units.loc[m, "amp_log"].to_numpy())
+    pred2, _ = run_A(Q)
+    assert all(pred[k] == pred2[k] for k in got), "测试折的预测变了（泄漏）"
+    print("  2 ✓ 测试折 owner 的段换成噪声、测试折目标打乱 → 测试折预测逐位不变")
+
+    R = copy.deepcopy(P)
+    r = R[0]
+    f1 = r.seg_fold == 1
+    r.seg_x[f1] = np.random.default_rng(7).normal(0, 300, r.seg_x[f1].shape).astype(np.float16)
+    pred3, _ = run_A(R)
+    assert any(pred[k] != pred3[k] for k in got), "训练折的段改了预测却没变（测试不灵敏）"
+    print("  3 ✓ 训练折 owner 的段换成噪声 → 预测改变")
+
+    groups = {p.sub: i for i, p in enumerate(P)}
+    tr, va, te = p208.plans_cross_patient(P, groups, 0, 0, 0.2, 0)
+    pc = p208.run_classical(P, tr, va, te, CFG, p208.target_stats(P, tr), "cpu")
+    assert len([k for k in pc if k[0] == 0]) == n_te
+    print(f"  4 ✓ 同一预测头接经典特征：{len(pc)} 个预测")
+
+    tt = p208.build_torch()
+    trb, vab, teb = p208.plans_within(P, 1, 2, 0.2, 0)
+    ys = p208.target_stats(P, trb)
+    pb = p208.run_model(P, p208.make_items(P, trb, ys), p208.make_items(P, vab, ys), p208.make_items(P, teb, ys),
+                        lambda: tt["TinyEncoder"](16), 16, CFG, "cpu", log=lambda *_: None)
+    assert len(pb) == int(teb[0][2].sum())
+    print(f"  5 ✓ 方式 B（患者内）：{len(pb)} 个预测")
+
+
+if __name__ == "__main__":
+    test_all()
+    print("OK")

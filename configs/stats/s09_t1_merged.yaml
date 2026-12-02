@@ -8,10 +8,10 @@ datasets:
       E101: E101_classical_d1_tie/20261129-0719_b89ec3e
       E103: E103_fm_d1_tie/20261129-0719_b89ec3e
       E110: E110_history_d1_tie/20261129-0719_b89ec3e
-      E104: E104_random_init_d1_tie/TBD          # pvb-p116b-merged-1 跑完后填
-      E106: E106_window_d1_tie/TBD
-      E106b: E106b_window_classical_d1_tie/TBD
-      E108: E108_pool_d1_tie/TBD
+      E104: E104_random_init_d1_tie/20261202-0524_70910c1
+      E106: E106_window_d1_tie/20261202-0513_70910c1
+      E106b: E106b_window_classical_d1_tie/20261202-0504_70910c1
+      E108: E108_pool_d1_tie/20261202-0504_70910c1
   d4_main:
     runs:
       E101: E101_classical_d4/20261202-0251_784aa47

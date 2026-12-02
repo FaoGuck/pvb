@@ -37,10 +37,11 @@ POOLS = ("meanpool", "last1s", "c4")
 C4_NEIGHBORHOOD = ["C4", "FC2", "FC6", "CP2", "CP6"]
 
 
-def pool_layers(layers: list[torch.Tensor], ch_names: list[str], pools=POOLS) -> dict[str, np.ndarray]:
+def pool_layers(layers: list[torch.Tensor], ch_names: list[str], pools=POOLS, c4=None) -> dict[str, np.ndarray]:
     """layers: L 个 (B, C, S, D) → {pool: (B, L, D) float32}。
-    meanpool = 所有 token 平均；last1s = 最后一个时间 patch（最后 1 s）上所有导联平均；c4 = C4 及其 4 个邻居、所有时间平均。"""
-    idx = [ch_names.index(c) for c in C4_NEIGHBORHOOD]
+    meanpool = 所有 token 平均；last1s = 最后一个时间 patch（最后 1 s）上所有导联平均；c4 = C4 及其 4 个邻居、所有时间平均。
+    c4：刺激侧运动区的 5 个导联（2026-12-02 D4 按每人刺激侧传入，左 M1 = C3 邻域）；None = C4_NEIGHBORHOOD（D1，不变）。"""
+    idx = [ch_names.index(c) for c in (c4 or C4_NEIGHBORHOOD)]
     out = {p: [] for p in pools}
     for h in layers:
         h = h.float()

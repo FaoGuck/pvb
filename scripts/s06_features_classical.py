@@ -101,7 +101,9 @@ def figures(psds: dict, keeps: dict, direc: pd.DataFrame, out: Path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--subjects", nargs="*", help="如 283 711；默认 epochs_pre 里全部 h5")
-    ap.add_argument("--out", help="输出目录（默认 $PRJ_DATA/features/d1/classical）")
+    ap.add_argument("--out", help="输出目录（默认 $PRJ_DATA/features/<dataset>/classical）")
+    ap.add_argument("--dataset", default="d1", help="d1（默认，与 S2R 相同）或 d4（P114，2026-12-02：读 interim/d4，参数仍用 D1 的"
+                                                    " features_classical，刺激侧运动区由 P113 写在 h5 里）")
     args = ap.parse_args()
 
     from scipy import stats
@@ -109,10 +111,10 @@ def main():
     data = Path(os.environ["PRJ_DATA"])
     cfg = d1.load_config(CODE)
     fc = cfg["features_classical"]
-    d1_dir = data / "interim" / "d1"
-    out = Path(args.out) if args.out else data / "features" / "d1" / "classical"
+    d1_dir = data / "interim" / args.dataset
+    out = Path(args.out) if args.out else data / "features" / args.dataset / "classical"
     (out / "figures").mkdir(parents=True, exist_ok=True)
-    subs = args.subjects or sorted(p.name[4:7] for p in (d1_dir / "epochs_pre").glob("sub-*_pre.h5"))
+    subs = args.subjects or sorted(p.name[4:-len("_pre.h5")] for p in (d1_dir / "epochs_pre").glob("sub-*_pre.h5"))
     print(f"[S6] run={RUN_ID} git={os.environ.get('PRJ_GIT', '?')} subjects={len(subs)} out={out}", flush=True)
 
     summ, direc, psds, keeps, infos, errors = [], [], {}, {}, {}, {}
@@ -161,7 +163,9 @@ def main():
     lines = [f"# S6 经典特征报告 {RUN_ID}", "", f"- git: {os.environ.get('PRJ_GIT', '?')}",
              f"- 成功 {len(summ)} / {len(subs)} 人；失败: {', '.join(errors) or '无'}",
              f"- 窗口 {fc['windows']}；频段 {fc['bands']}；Welch {fc['welch']}",
-             f"- 局部：{fc['laplacian']['center']} − mean{fc['laplacian']['neighbors']}；1/f 拟合 {fc['aperiodic']}",
+             f"- 局部：{fc['laplacian']['center']} − mean{fc['laplacian']['neighbors']}"
+             + ("" if args.dataset == "d1" else "（D4：按每人刺激侧，见 _config.json 的 info.<被试>.laplacian）")
+             + f"；1/f 拟合 {fc['aperiodic']}",
              f"- 相位：{fc['phase']}", ""]
     if len(sm):
         lines += ["## 每人概况", "",

@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import multiprocessing as mp
 import os
+import re
 import sys
 import time
 import traceback
@@ -45,6 +46,12 @@ sys.path.insert(0, str(CODE))
 from pvb.probing import cv, runs  # noqa: E402
 
 CHANCE = {"spearman": 0.0, "auc": 0.5}
+_DSET = "d1"          # 2026-12-02：数据集目录名（实验配置的 dataset；d1 = S2R 原样，d4 = P116），run_subject 开头设定
+
+
+def sub_seed(s: str) -> int:
+    """置换种子用的被试号：D1 “283” → 283（与原来 int(s) 相同）；D4 “sub-CON001” / “CON001” → 1。"""
+    return int(re.sub(r"\D", "", s))
 
 
 # ---------- 预测器 ----------
@@ -80,14 +87,14 @@ def select_columns(df: pd.DataFrame, spec: dict) -> list[str]:
 
 
 def load_base(data: Path, sub: str, keep_col: str) -> pd.DataFrame:
-    q = pd.read_parquet(data / "interim" / "d1" / "qc" / f"sub-{sub}_qc.parquet")
+    q = pd.read_parquet(data / "interim" / _DSET / "qc" / f"sub-{sub}_qc.parquet")
     q = q[["aligned_idx", "block", keep_col, "mep_resid", "emg_valid"]]
     return q[q[keep_col].astype(bool)].sort_values("aligned_idx").reset_index(drop=True)
 
 
 def classical_matrix(data: Path, sub: str, base: pd.DataFrame, spec: dict, cache: dict) -> np.ndarray:
     if "classical" not in cache:
-        f = pd.read_parquet(data / "features" / "d1" / "classical" / f"sub-{sub}_classical.parquet")
+        f = pd.read_parquet(data / "features" / _DSET / "classical" / f"sub-{sub}_classical.parquet")
         m = base[["aligned_idx"]].merge(f.drop(columns=["subject", "block", "eeg_idx"]), on="aligned_idx", how="left")
         if m.drop(columns="aligned_idx").isna().any().any():
             raise ValueError(f"sub-{sub}: 有保留试验在经典特征表里找不到")
@@ -101,7 +108,7 @@ def history_matrix(data: Path, sub: str, base: pd.DataFrame, h: dict, cache: dic
     用全部对齐试验（含被 QC 剔除的：它们确实发生过），只在 block 内往前看；缺失（block 开头、EMG 无效）填 0。"""
     key = ("history", h.get("kind", "causal"), tuple(h["lags"]), int(h.get("window", 25)))
     if key not in cache:
-        q = pd.read_parquet(data / "interim" / "d1" / "qc" / f"sub-{sub}_qc.parquet")
+        q = pd.read_parquet(data / "interim" / _DSET / "qc" / f"sub-{sub}_qc.parquet")
         q = q.sort_values("aligned_idx").reset_index(drop=True)
         ok = q["emg_valid"].astype(bool) & (q["mep_raw_uv"] > 0)
         lnm = np.where(ok, np.log(q["mep_raw_uv"].where(q["mep_raw_uv"] > 0, 1.0)), np.nan)
@@ -151,6 +158,8 @@ def run_subject(args):
     s, cfg, data, emb_dir, n_perm = args
     import torch
 
+    global _DSET
+    _DSET = cfg.get("dataset", "d1")
     dev = _DEV or cv.device()
     t0 = time.time()
     base_row = {"exp_id": cfg["exp_id"], "run_id": os.environ.get("PRJ_RUN_ID", "local"), "git_commit": runs.git_commit(),
@@ -158,7 +167,7 @@ def run_subject(args):
     try:
         m = load_base(data, s, cfg["trials"]["keep_column"])
         blocks = m["block"].to_numpy()
-        rng = np.random.default_rng(int(cfg["seed"]) * 100003 + int(s))
+        rng = np.random.default_rng(int(cfg["seed"]) * 100003 + sub_seed(s))
         perm = cv.permutation_index(blocks, n_perm, rng)          # 同一被试所有预测器、所有实验共用同一组置换
         targets = {}
         for tname, tspec in cfg["targets"].items():
@@ -271,16 +280,17 @@ def main():
     ap.add_argument("--subjects", nargs="*")
     ap.add_argument("--n-perm", type=int, help="覆盖配置里的置换次数（本地测试用）")
     ap.add_argument("--procs", type=int, default=0, help="并行进程数，默认 = 可见 GPU 数（无 GPU 时 1）")
-    ap.add_argument("--emb-dir", help="表征目录，默认 $PRJ_DATA/features/d1/embeddings")
+    ap.add_argument("--emb-dir", help="表征目录，默认 $PRJ_DATA/features/<配置的 dataset>/embeddings")
     ap.add_argument("--out-root", help="默认 $PRJ_OUT")
     args = ap.parse_args()
 
     import torch
 
     data = Path(os.environ["PRJ_DATA"])
-    emb_dir = Path(args.emb_dir) if args.emb_dir else data / "features" / "d1" / "embeddings"
     out_root = Path(args.out_root or os.environ.get("PRJ_OUT", CODE.parent / "out"))
     cfg = yaml.safe_load(open(CODE / args.exp, encoding="utf-8"))
+    ds = cfg.get("dataset", "d1")
+    emb_dir = Path(args.emb_dir) if args.emb_dir else data / "features" / ds / "embeddings"
     if args.n_perm is not None:
         cfg["permutation"]["n"] = args.n_perm
     n_perm = int(cfg["permutation"]["n"])
@@ -292,7 +302,7 @@ def main():
                                                  "run_id": os.environ.get("PRJ_RUN_ID"),
                                                  "n_predictor_units": len(expand_predictors(cfg))}})
     log = runs.Log(rd)
-    subs = args.subjects or sorted(p.name[4:7] for p in (data / "interim" / "d1" / "qc").glob("sub-*_qc.parquet"))
+    subs = args.subjects or sorted(p.name[4:-len("_qc.parquet")] for p in (data / "interim" / ds / "qc").glob("sub-*_qc.parquet"))
     log(f"[S8] exp={cfg['exp_id']} run_dir={rd} gpus={n_gpu} procs={procs} subjects={len(subs)} n_perm={n_perm} "
         f"predictors={len(expand_predictors(cfg))}")
 

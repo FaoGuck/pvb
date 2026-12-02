@@ -96,3 +96,19 @@ s_val:
     sub-CON009: [async4ms_01, async4ms_02, async4ms_03, async4ms_04, async4ms_05, async4ms_06]
     sub-CON021: [async9ms_07]
     sub-CON025: [async14ms_03, async14ms_07, async14ms_09]
+
+# ---- P113–P116：D4 的切片、经典特征、三模型表征、探测（2026-12-02；00 第 4 节“与 D1 完全相同的配置，只换数据集文件”） ----
+# 切片 / 特征 / 表征 / 探测的参数全部沿用 d1_ds002094.yaml 的 epoch、features_classical 与 E101 / E103 / E110 的 _tie 配置；
+# 下面只写 D4 的数据确实与 D1 不同、不得不定的几处（在看任何 EEG–MEP 关系之前写下，理由见 docs/05 12-02）
+p113:
+  intensity: [100]                # = p112.intensity_main：主分析只用 100 % rMT 的 run
+  side_rule: max_keep_W3          # 每人一侧 = 100 % rMT 下 keep_W3 多的一侧（= P112 / G0-T1 ②）；另一侧不进主检验，这次不切
+  min_keep: 200                   # 主分析的被试 = 选中侧 keep_W3 ≥ 200（G0-T1 ② 的“可用被试”）；不足的照常计算、报告里单列
+  block: run                      # 用法 b：block = 会话内的 run（P112 的 run 列）
+  epoch_from: derived/d4/cont     # P111 的连续派生（EEG 1 000 Hz，已按脉冲分段抗混叠）→ 窗口内只去均值（D1 是 5 kHz 原始 → 窗口内降采样）
+  upper_channel_names: true       # 导联名写成全大写，与 D1 相同（LaBraM 名表、REVE 位置库、Laplacian 都按大写；REVE 另加别名 AFZ → AFz）
+  master_interpolate_bads: true   # D1 20 人都没有坏导；D4 每个会话有自己的坏导（P112 sessions.tsv）→ master 也按会话插值（只插值，不改参考）
+  motor_area:                     # 刺激侧运动区：D1 只刺激右 M1（C4）；D4 按每人选中的一侧取镜像位置（经典特征的 loc_*、相位，表征的 c4 池化）
+    R-M1: {center: C4, neighbors: [FC2, FC6, CP2, CP6]}
+    L-M1: {center: C3, neighbors: [FC1, FC5, CP1, CP5]}
+  mep_raw_column: mep_uv          # E110 历史特征用的“原始 MEP”= P112 主分析的 MEP（拖尾校正后、15–55 ms）

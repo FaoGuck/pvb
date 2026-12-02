@@ -123,6 +123,9 @@ def subject_features(h5_path: Path, fc: dict) -> tuple[dict, dict, dict]:
     cols: dict[str, np.ndarray] = {}
     psd_pack: dict[str, np.ndarray] = {}
     with h5py.File(h5_path, "r") as f:
+        if "laplacian" in f.attrs:                  # 2026-12-02 D4（P113）：刺激侧运动区按每人的刺激侧写在 h5 里；D1 的 h5 没有这一项 → 用配置（不变）
+            lp = json.loads(f.attrs["laplacian"])
+        master_interp = bool(f.attrs.get("master_interpolated", False))
         ch = json.loads(f.attrs["ch_names"])
         bads = json.loads(f.attrs.get("bads", "[]"))
         fs_clean = float(f.attrs["clean_sfreq"])
@@ -181,7 +184,7 @@ def subject_features(h5_path: Path, fc: dict) -> tuple[dict, dict, dict]:
     psd_pack["ch_names"] = np.array(ch)
     info = {"n": int(n), "ch_names": ch, "bads": bads, "fs_clean": fs_clean, "fs_master": fs_m,
             "pulse_pos_master": pulse, "phase_check_pos_master": chk,
-            "phase_check_err_median_deg": round(float(np.degrees(np.median(err))), 1)}
-    if bads:
+            "phase_check_err_median_deg": round(float(np.degrees(np.median(err))), 1), "laplacian": lp}
+    if bads and not master_interp:
         info["warning"] = "有坏导：master 未插值，若坏导在 C4 邻域，相位特征不可信"
     return cols, psd_pack, info

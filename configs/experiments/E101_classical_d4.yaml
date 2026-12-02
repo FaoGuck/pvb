@@ -1,0 +1,51 @@
+# P116（2026-12-02）：E101_classical_d1_tie 的 D4 版本（主分析）。除 exp_id、dataset 外与 D1 的 _tie 配置逐字相同（00 第 4 节“与 D1 完全相同的配置，只换数据集文件”）
+# 数据：data/interim/d4/qc（P113，内容来自 P112）、data/features/d4/{classical,embeddings}（P114、P115）；block = run，折数 = 选中侧的 run 数（3–9）
+# P101b（2026-11-29）：E101_classical_d1 按分类内层选 λ 的打平规则重跑（D1 + D4 合并主检验须同一协议，00 第 14 节 P112 ⑧）；除 exp_id 与 tie_tol 外与原文件逐字相同
+# 来自 S2R 505b298 的 configs/experiments/E101_classical_d1.yaml，2026-11-26 复制（机械改名：S2R_→PRJ_、包名 s2r→项目名）
+# E101：D1 经典特征基线（总纲 7.1；评估规则 6.8；结果长表 7.3）
+# 运行：scripts/s08_probe.py --exp configs/experiments/E101_classical_d1.yaml
+exp_id: E101_classical_d4
+dataset: d4
+seed: 0
+
+trials:
+  keep_column: keep_W3          # S5 方案 C 的主分析保留标记
+targets:
+  y_cont:                       # 回归：block 内去漂移后的 ln MEP（S4 的 mep_resid）
+    column: mep_resid
+    task: regression
+  y_bin:                        # 分类：在保留试验上、block 内中位数切分（高 = 1）
+    column: mep_resid
+    task: classification
+    split: block_median
+
+# 预测器 = 特征集合（列名前缀 / 列名，来自 S6 的 sub-XXX_classical.parquet）
+predictors:
+  classical:                    # 主预测器：W1 全部经典特征（125 列）
+    window: W1
+    prefixes: [pow_W1_, loc_W1_, glob_W1_, slope_W1, offset_W1]
+    columns: [mu_sin, mu_cos, mu_amp]
+  classical_c4:                 # 解释用：只有 C4 拉普拉斯 4 个频段功率
+    window: W1
+    prefixes: [loc_W1_]
+  classical_phase:              # 解释用：只有脉冲时刻 mu 相位
+    window: na
+    columns: [mu_sin, mu_cos]
+
+cv:
+  outer: leave_one_block_out    # 6 折
+  inner: leave_one_block_out    # 训练折内再留一 block 选正则强度
+  standardize: train_fold       # 标准化只在训练折上估计（防泄漏 6.3 第 3 条）
+  pca: [none, 50]               # 两种都报告；特征数 ≤ 50 时 pca=50 与 none 相同，跳过
+ridge:
+  alphas: {logspace: [-2, 6, 33]}
+  inner_metric: mse
+logistic:
+  lambdas: {logspace: [-1, 4, 11]}    # L2 惩罚 λ（≈ 1/C）；截距不惩罚
+  newton_iters: 25
+  inner_metric: auc
+  tie_tol: 1.0e-4                     # 2026-11-29 打平规则（00 第 14 节 P112 ⑦）：内层 AUC ≥ 最大值 − 1e-4 的 λ 里取最大
+
+permutation:
+  n: 1000                       # 在 block 内打乱目标，整套嵌套交叉验证重跑（总纲 S9）
+  within: block

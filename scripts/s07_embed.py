@@ -51,15 +51,18 @@ def read_master(h5_path: Path):
         M = f["master"][:][rows]                      # n × 28 × 4000（µV）
         blk = f["block"][:][rows]
         bads = json.loads(f.attrs.get("bads", "[]"))
-    return M, ch, fs, ai[rows], blk, bads
+        if f.attrs.get("master_interpolated", False):   # 2026-12-02 D4（P113）：master 已按会话插值 → 不算未处理的坏导
+            bads = []
+        c4 = json.loads(f.attrs["motor_neighborhood"]) if "motor_neighborhood" in f.attrs else None   # D1 没有 → C4 邻域（不变）
+    return M, ch, fs, ai[rows], blk, bads, c4
 
 
 @torch.no_grad()
-def extract(w, x200: np.ndarray, ch: list[str], pools, batch: int, dev) -> dict[str, np.ndarray]:
+def extract(w, x200: np.ndarray, ch: list[str], pools, batch: int, dev, c4=None) -> dict[str, np.ndarray]:
     out = {p: [] for p in pools}
     for i in range(0, len(x200), batch):
         xb = torch.as_tensor(x200[i:i + batch], device=dev)
-        P = common.pool_layers(w.layers(xb, ch), ch, pools)
+        P = common.pool_layers(w.layers(xb, ch), ch, pools, c4=c4)
         for p in pools:
             out[p].append(P[p])
     return {p: np.concatenate(v, 0) for p, v in out.items()}
@@ -88,14 +91,17 @@ def main():
     ap.add_argument("--random-seeds", nargs="*", type=int, default=[0, 1, 2, 3, 4])
     ap.add_argument("--subjects", nargs="*")
     ap.add_argument("--batch", type=int, default=64)
-    ap.add_argument("--out", help="默认 $PRJ_DATA/features/d1/embeddings")
+    ap.add_argument("--out", help="默认 $PRJ_DATA/features/<dataset>/embeddings")
+    ap.add_argument("--dataset", default="d1", help="d1（默认）或 d4（P115，2026-12-02：读 interim/d4/epochs_pre）")
+    ap.add_argument("--tag", default="", help="报告文件名后缀（同一任务里几个进程分工时各自一份报告，不互相覆盖）")
     a = ap.parse_args()
 
     data = Path(os.environ["PRJ_DATA"])
     models_dir = data / "models"
-    out = Path(a.out) if a.out else data / "features" / "d1" / "embeddings"
-    ep = data / "interim" / "d1" / "epochs_pre"
-    subs = a.subjects or sorted(p.name[4:7] for p in ep.glob("sub-*_pre.h5"))
+    out = Path(a.out) if a.out else data / "features" / a.dataset / "embeddings"
+    ep = data / "interim" / a.dataset / "epochs_pre"
+    subs = a.subjects or sorted(p.name[4:-len("_pre.h5")] for p in ep.glob("sub-*_pre.h5"))
+    rep_tag = f"_s07_{RUN_ID}" + (f"_{a.tag}" if a.tag else "")
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.backends.cudnn.benchmark = False
     lines = [f"# S7 表征提取报告 {RUN_ID}", "", f"- git: {os.environ.get('PRJ_GIT', '?')}；设备 {dev}；torch {torch.__version__}",
@@ -115,7 +121,8 @@ def main():
             (d / "meta.json").write_text(json.dumps({
                 "model": name, "pretrained": pretrained, "random_seeds": a.random_seeds if not pretrained else None,
                 "config": cfg, **source_info(models_dir, name), "pools": list(common.POOLS),
-                "c4_neighborhood": common.C4_NEIGHBORHOOD, "windows": [f"W{int(w)}" for w in a.windows],
+                "c4_neighborhood": common.C4_NEIGHBORHOOD if a.dataset == "d1" else "按每人刺激侧（P113 写在 h5 的 motor_neighborhood），见 _s07 报告",
+                "windows": [f"W{int(w)}" for w in a.windows],
                 "shape": "(n_trials, n_layers, dim); layer 0 = 进入第一个 block 之前的嵌入",
                 "git": os.environ.get("PRJ_GIT"), "run_id": RUN_ID, "n_params": W[name].n_params()},
                 ensure_ascii=False, indent=1), encoding="utf-8")
@@ -127,7 +134,7 @@ def main():
     for s in subs:
         t_sub = time.time()
         try:
-            M, ch, fs, ai, blk, bads = read_master(ep / f"sub-{s}_pre.h5")
+            M, ch, fs, ai, blk, bads, c4 = read_master(ep / f"sub-{s}_pre.h5")
             if bads:
                 raise ValueError(f"有坏导 {bads}：master 未插值，S7 需要先处理（D1 目前 20 人都无坏导）")
             if not mapping_done:
@@ -144,21 +151,24 @@ def main():
                         else:
                             cells.append(f"第 {i} 导（只看顺序）")
                     lines.append(f"| {i} | {c} | " + " | ".join(cells) + " |")
-                lines += ["", f"c4 池化用的导联下标: {[ch.index(c) for c in common.C4_NEIGHBORHOOD]} = {common.C4_NEIGHBORHOOD}", ""]
+                lines += ["", f"c4 池化用的导联下标: {[ch.index(c) for c in common.C4_NEIGHBORHOOD]} = {common.C4_NEIGHBORHOOD}"
+                          + ("（D4：每人按刺激侧，见下面各人一行）" if c4 else ""), ""]
                 mapping_done = True
+            if c4:
+                lines.append(f"- sub-{s} c4 池化（刺激侧运动区）= {c4}，下标 {[ch.index(c) for c in c4]}")
             for name in a.models:
                 pp = W[name].cfg["preprocess"]
                 for wsec in a.windows:
                     wn = f"W{int(wsec)}"
                     t0 = time.time()
                     x = common.preprocess(M, fs, wsec, pp)
-                    E = extract(W[name], x, ch, common.POOLS, a.batch, dev)
+                    E = extract(W[name], x, ch, common.POOLS, a.batch, dev, c4)
                     dts = {p: save(v, out / name / f"sub-{s}_{wn}_{p}.npy") for p, v in E.items()}
                     det = np.nan
                     if name not in checked:
                         # 确定性复核：用与正式提取完全相同的第一个批重跑（批大小不同时 GPU 会换算法，产生 1e-6 量级的相对差，不算不确定）
                         nb = min(a.batch, len(x))
-                        E2 = extract(W[name], x[:nb], ch, common.POOLS, a.batch, dev)
+                        E2 = extract(W[name], x[:nb], ch, common.POOLS, a.batch, dev, c4)
                         det = max(float(np.abs(E2[p] - E[p][:nb]).max()) for p in E)
                     rows.append({"subject": f"sub-{s}", "model": name, "window": wn, "n": len(x),
                                  "shape": str(E["meanpool"].shape), "dtype": dts["meanpool"],
@@ -168,7 +178,7 @@ def main():
                     if wsec == 4.0:
                         for k, wr in R[name].items():
                             pools = list(common.POOLS) if k == 0 else ["meanpool"]
-                            Er = extract(wr, x, ch, pools, a.batch, dev)
+                            Er = extract(wr, x, ch, pools, a.batch, dev, c4)
                             for p, v in Er.items():
                                 save(v, out / f"random_init_{name}" / f"sub-{s}_{wn}_{p}_seed{k}.npy")
                 checked.add(name)
@@ -200,8 +210,8 @@ def main():
     if errors:
         lines += ["", "## 错误", ""] + [f"### sub-{k}\n```\n{v}\n```" for k, v in errors.items()]
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"_s07_{RUN_ID}_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    sm.to_csv(out / f"_s07_{RUN_ID}_summary.tsv", sep="\t", index=False)
+    (out / f"{rep_tag}_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    sm.to_csv(out / f"{rep_tag}_summary.tsv", sep="\t", index=False)
     print(f"SUMMARY_S7 subjects_ok={len(subs) - len(errors)}/{len(subs)}", flush=True)
     sys.exit(1 if errors else 0)
 

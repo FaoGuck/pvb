@@ -71,4 +71,14 @@ head = ("# pvb-p116b-merged：T1 合并主检验（D1 + D4）的补跑探测—�
 body = ("workflow:\n  name: pvb-p116b-merged\n  resources:\n    default:\n      gpu: 4\n      cpu: 60\n      memory: 360Gi\n"
         "      storage: 150Gi\n      platform: l20\n  tasks:\n" + "".join(T) + f"  timeout:\n    exec_timeout: {total}m\n")
 (WF / "pvb-p116b-merged.yaml").write_text(head + body, encoding="utf-8", newline="\n")
+
+# 2026-12-02 补：pvb-p116b-merged-1 的 d4_main 里 E104_random_init_d4 排在最后、到时间预算被终止（rc=124，其余 11 个都完成）
+# → 单独一个任务重跑它（S_val 版本的 E104 在同一工作流里约 40 min 跑完）
+T2 = [task("d4_main_e104", probe(["E104"], "_d4"), *D4)]
+head2 = ("# pvb-p116c-e104-d4：只重跑 E104_random_init_d4（D4 主分析的随机初始化 W4）。由 tools/make_p116b_merged.py 生成（2026-12-02），不要手改\n"
+         "# 原因：pvb-p116b-merged-1 的 d4_main 到启动器预算被终止；预计 ≈ 40–60 min、4 卡 ≈ ¥10\n"
+         "# 核对：SUMMARY_LAUNCH ok=1/1、SUMMARY_S8 subjects_ok=13/13\n")
+body2 = ("workflow:\n  name: pvb-p116c-e104-d4\n  resources:\n    default:\n      gpu: 4\n      cpu: 60\n      memory: 360Gi\n"
+         "      storage: 150Gi\n      platform: l20\n  tasks:\n" + "".join(T2) + f"  timeout:\n    exec_timeout: {OUTER}m\n")
+(WF / "pvb-p116c-e104-d4.yaml").write_text(head2 + body2, encoding="utf-8", newline="\n")
 print("ok")

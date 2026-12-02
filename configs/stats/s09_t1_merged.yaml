@@ -17,7 +17,7 @@ datasets:
       E101: E101_classical_d4/20261202-0251_784aa47
       E103: E103_fm_d4/20261202-0256_784aa47
       E110: E110_history_d4/20261202-0307_784aa47
-      E104: E104_random_init_d4/TBD          # pvb-p116c-e104-d4-1 跑完后填（pvb-p116b-merged-1 的那次被预算终止，目录 20261202-0652 不完整，不用）
+      E104: E104_random_init_d4/20261202-0920_4479dca   # pvb-p116c-e104-d4-1（pvb-p116b-merged-1 那次被预算终止，不用）
       E106: E106_window_d4/20261202-0611_70910c1
       E106b: E106b_window_classical_d4/20261202-0535_70910c1
       E108: E108_pool_d4/20261202-0549_70910c1

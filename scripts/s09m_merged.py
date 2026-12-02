@@ -84,8 +84,12 @@ def sign_test(d: np.ndarray, alternative: str) -> tuple[int, int, float]:
 def per_dataset_values(M: pd.DataFrame, cfg: dict, ds: str, out: Path, run_map: dict) -> dict:
     """{(kind, a, b, target): Series(subject → d)}，逐被试数值与 s09_stats 相同。"""
     sel = {k: s09.select(M, v) for k, v in cfg["main"].items()}
-    excl = set(cfg.get("exclude", {}).get(ds, []))
-    keep = lambda s: s[~s.index.isin(excl)]  # noqa: E731
+    # 被试名统一去掉 "sub-" 前缀再比（结果表里是 sub-CON015，配置里写 CON015；12-02 第一次运行因此没排除掉，已修）
+    excl = {str(x).removeprefix("sub-") for x in cfg.get("exclude", {}).get(ds, [])}
+    def keep(s):
+        k = s[~s.index.astype(str).str.removeprefix("sub-").isin(excl)]
+        assert len(s) - len(k) == len(excl & set(s.index.astype(str).str.removeprefix("sub-"))), "排除名单没有全部匹配"
+        return k
     V = {}
     for lab, S in sel.items():
         for t in TARGETS:

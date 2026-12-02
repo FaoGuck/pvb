@@ -58,6 +58,11 @@ def t3():
     assert len(T) == n_exp, (len(T), n_exp)
     assert (T["n_d1"] == T["n_d4"]).all() and np.allclose(T["median_d1"], T["median_d4"])
     assert A["same_sign_as_d1"].all() and T["q"].notna().all()
+    # 排除名单生效（12-02 第一次运行时 "CON015" 与 "sub-CON015" 没对上）：写不带 sub- 的名字，d4 应少 1 人
+    cfg["exclude"] = {"d4": ["283"]}
+    T2, _ = M.run(cfg, "t", s2r_out)
+    assert (T2["n_d4"] == T2["n_d1"] - 1).all(), T2[["n_d1", "n_d4"]].drop_duplicates()
+    print("  3b ✓ 排除名单生效（d4 少 1 人）")
     r = T[(T.kind == "paired") & (T.a == "reve_W4") & (T.b == "classical_W4") & (T.target == "y_cont")].iloc[0]
     print(f"  3 ✓ {len(T)} 个检验；S2R D1 当两层：reve_W4 − classical_W4 y_cont 中位 {r.median_d1:+.3f}、Z={r.Z:.2f}、p={r.p:.4f}")
 

@@ -1,0 +1,81 @@
+# S9m：T1 合并主检验（D1 + D4，按数据集分层）。scripts/s09m_merged.py --cfg configs/stats/s09_t1_merged.yaml --variant main|sval
+# 写法：00 第 14 节 2026-12-02（看 D4 数字之前锁定）。比较清单 = configs/stats/s09_p1.yaml（S2R 原清单）去掉 EEGNet，其余逐项照抄
+# 每个运行用哪一次写死在这里（可复现；以后重跑了某个实验就改这里）
+
+datasets:
+  d1_tie:            # D1：全部用 P101b 同一协议（分类内层选 λ 的打平规则）
+    runs:
+      E101: E101_classical_d1_tie/20261129-0719_b89ec3e
+      E103: E103_fm_d1_tie/20261129-0719_b89ec3e
+      E110: E110_history_d1_tie/20261129-0719_b89ec3e
+      E104: E104_random_init_d1_tie/TBD          # pvb-p116b-merged-1 跑完后填
+      E106: E106_window_d1_tie/TBD
+      E106b: E106b_window_classical_d1_tie/TBD
+      E108: E108_pool_d1_tie/TBD
+  d4_main:
+    runs:
+      E101: E101_classical_d4/20261202-0251_784aa47
+      E103: E103_fm_d4/20261202-0256_784aa47
+      E110: E110_history_d4/20261202-0307_784aa47
+      E104: E104_random_init_d4/TBD
+      E106: E106_window_d4/TBD
+      E106b: E106b_window_classical_d4/TBD
+      E108: E108_pool_d4/TBD
+  d4_sval:
+    runs:
+      E101: E101_classical_d4_sval/20261202-0251_784aa47
+      E103: E103_fm_d4_sval/20261202-0256_784aa47
+      E110: E110_history_d4_sval/20261202-0307_784aa47
+      E104: E104_random_init_d4_sval/TBD
+      E106: E106_window_d4_sval/TBD
+      E106b: E106b_window_classical_d4_sval/TBD
+      E108: E108_pool_d4_sval/TBD
+
+variants:            # 名字 d1 / d4 用于 exclude 与报告；判定只看 main
+  main: {d1: d1_tie, d4: d4_main}
+  sval: {d1: d1_tie, d4: d4_sval}
+
+exclude:
+  d4: [CON015]       # 锁定：D4 主分析 = 选中侧 keep_W3 ≥ 200（P112：CON015 只有 64），单列、不进检验
+
+pca: none
+n_flip: 100000
+n_boot: 10000
+seed: 0
+
+# ↓ 以下与 configs/stats/s09_p1.yaml 逐项相同（只去掉 eegnet_W1、eegnet_W4 两个主表项和两条 EEGNet 比较）
+main:
+  classical_W1:      {exp: E106b, predictor: classical_W1}
+  classical_W4:      {exp: E106b, predictor: classical_W4}
+  reve_W1:           {exp: E106,  predictor: reve_W1}
+  reve_W4:           {exp: E106,  predictor: reve_W4}
+  labram_W1:         {exp: E106,  predictor: labram_W1}
+  labram_W4:         {exp: E106,  predictor: labram_W4}
+  cbramod_W1:        {exp: E106,  predictor: cbramod_W1}
+  cbramod_W4:        {exp: E106,  predictor: cbramod_W4}
+  reve_c4_W4:        {exp: E108,  predictor: reve_c4}
+  random_reve_W4:    {exp: E104,  predictor: random_reve}
+  random_labram_W4:  {exp: E104,  predictor: random_labram}
+  random_cbramod_W4: {exp: E104,  predictor: random_cbramod}
+  prev1:             {exp: E110,  predictor: prev1}
+  classical_W4_prev1: {exp: E110, predictor: classical_W4_prev1}
+
+comparisons:
+  - [reve_W1, classical_W1]
+  - [labram_W1, classical_W1]
+  - [cbramod_W1, classical_W1]
+  - [reve_W4, classical_W4]
+  - [labram_W4, classical_W4]
+  - [cbramod_W4, classical_W4]
+  - [reve_c4_W4, classical_W4]
+  - [reve_W4, random_reve_W4]
+  - [labram_W4, random_labram_W4]
+  - [cbramod_W4, random_cbramod_W4]
+  - [classical_W4, classical_W1]
+  - [prev1, classical_W4]
+  - [classical_W4_prev1, prev1]
+  - [classical_W4_prev1, classical_W4]
+
+partial:
+  - {eeg: classical_W1, history: prev1}
+  - {eeg: classical_W4, history: prev1}

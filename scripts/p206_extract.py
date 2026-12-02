@@ -39,8 +39,16 @@ from pvb.t2 import encoders as encs, fm, io_d5, observation as obs  # noqa: E402
 EXP_ID = "P206_extract_d5"
 
 
-def out_path(fm_root: Path, model: str, meta) -> Path:
-    return fm_root / model / meta.subject / f"{meta.run_id}_emb.npz"
+def out_path(fm_root: Path, model: str, meta, multi: bool = False) -> Path:
+    return fm_root / model / meta.subject / f"{meta.run_id}_{'embx' if multi else 'emb'}.npz"
+
+
+TOK_MODELS = {"brainbert", "chronos", "moment"}          # docs/08 R1：有逐时间步 token 的模型（pvb-p206x-probe-1 核对）
+
+
+def multi_layers(enc) -> list[int]:
+    """docs/08 R2：前 1/3、中间两层（末层就是 P206 已有的表征，不重复存）。"""
+    return [l for l in encs.layer_set(int(enc.n_layers)) if l != int(enc.n_layers)]
 
 
 def run_files(root: str, subs: list[str]) -> list[str]:
@@ -55,7 +63,8 @@ def worker(files: list[str], a, cfg: dict, enc_cfg: dict, log, shard: int) -> pd
         dev = "cuda" if torch.cuda.is_available() else "cpu"
     except ImportError:                                 # 只用 spec_test 的本地冒烟
         dev = "cpu"
-    fm_root = Path(os.environ["PRJ_DATA"]) / cfg["p206"]["fm_dir"]
+    multi = bool(getattr(a, "multi", False))
+    fm_root = Path(os.environ["PRJ_DATA"]) / (cfg["p206"].get("fmx_dir", "t2/d5/fmx") if multi else cfg["p206"]["fm_dir"])
     models = [m for m in a.models.split(",") if m]
     t0 = time.time()
     E = {m: encs.make(m, enc_cfg, a.models_dir, dev) for m in models}
@@ -69,7 +78,7 @@ def worker(files: list[str], a, cfg: dict, enc_cfg: dict, log, shard: int) -> pd
     for f in files:
         try:
             meta = io_d5.read_run_meta(f)
-            todo = {m: e for m, e in E.items() if not out_path(fm_root, m, meta).exists()}
+            todo = {m: e for m, e in E.items() if not out_path(fm_root, m, meta, multi).exists()}
             if not todo:
                 rows.append(dict(run_id=meta.run_id, subject=meta.subject, model="*", status="skip_exists")); continue
             t1 = time.time()
@@ -81,21 +90,28 @@ def worker(files: list[str], a, cfg: dict, enc_cfg: dict, log, shard: int) -> pd
             if meta.subject not in xyz_cache:
                 el = io_d5.read_electrodes(root, meta.subject)
                 xyz_cache[meta.subject] = {n: tuple(v) for n, v in el[["x", "y", "z"]].iterrows()}
-            acc = fm.owner_embed_accumulators(rd, chans, picks, segs, meta.sfreq, cfg["observation"], todo,
-                                              xyz_cache[meta.subject])
+            if multi:                                   # 2026-12-02 P206x R1 / R2（docs/08）
+                acc = fm.owner_embed_accumulators_multi(
+                    rd, chans, picks, segs, meta.sfreq, cfg["observation"], todo,
+                    {m: multi_layers(e) for m, e in todo.items()},
+                    {m: m.removesuffix("-rand") in TOK_MODELS for m in todo}, xyz_cache[meta.subject])
+            else:
+                acc = fm.owner_embed_accumulators(rd, chans, picks, segs, meta.sfreq, cfg["observation"], todo,
+                                                  xyz_cache[meta.subject])
             wall = time.time() - t1
             for m, ac in acc.items():
                 if "error" in ac:                       # 2026-11-29：这个模型在本 run 出错 → 不存 npz、记错误，其他模型照常
                     rows.append(dict(run_id=meta.run_id, subject=meta.subject, model=m, status="error", error=ac["error"][:300]))
                     log(f"[shard {shard}] ERR {meta.run_id}  {m}: {ac['error']}")
                     continue
-                p = out_path(fm_root, m, meta)
+                p = out_path(fm_root, m, meta, multi)
                 p.parent.mkdir(parents=True, exist_ok=True)
                 tmp = p.with_name(p.stem + ".tmp.npz")
                 np.savez_compressed(tmp, **ac)
                 os.replace(tmp, p)                      # 写完再改名：被杀时不会留下半个文件被当成“已完成”
                 r = dict(run_id=meta.run_id, subject=meta.subject, model=m, status="ok", sfreq=meta.sfreq, n_ch=len(chans),
-                         n_segments=len(segs), dim=int(ac["dim"]), n_chseg=int(ac["n_chseg"]),
+                         n_segments=len(segs), dim=int(ac["dim"]) if "dim" in ac else int(ac[f"dim_L{int(ac['layers'][0])}"]),
+                         n_chseg=int(ac["n_chseg"]),
                          seconds_model=round(float(ac["seconds_model"]), 1),
                          seconds_read=round(float(ac["seconds_read"]), 1), seconds_wall=round(wall, 1),
                          mb=round(p.stat().st_size / 2**20, 2))
@@ -117,9 +133,11 @@ def main():
     ap.add_argument("--models-dir", default="")
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--gpus", type=int, default=0)
+    ap.add_argument("--multi", action="store_true", help="P206x（docs/08 R1 / R2）：中间层 + token 序列相关，写到 p206.fmx_dir")
     ap.add_argument("--shard", type=int, default=-1, help="内部用：子进程编号")
     ap.add_argument("--run-dir", default="", help="内部用")
     a = ap.parse_args()
+    exp_id = "P206x_extract_d5" if a.multi else EXP_ID           # 2026-12-02：多层模式的运行目录与 P206 分开
     cfg = yaml.safe_load(open(CODE / a.config, encoding="utf-8"))
     enc_cfg = yaml.safe_load(open(CODE / cfg["p206"]["encoders_config"], encoding="utf-8"))
     a.models_dir = a.models_dir or os.path.join(os.environ["PRJ_DATA"], "models")
@@ -137,10 +155,10 @@ def main():
         df.to_csv(Path(a.run_dir) / f"shard_{a.shard}.tsv", sep="\t", index=False)
         return
 
-    d = runs.new_run_dir(Path(os.environ["PRJ_OUT"]), EXP_ID)
+    d = runs.new_run_dir(Path(os.environ["PRJ_OUT"]), exp_id)
     runs.write_snapshot(d, {**cfg, "_encoders": enc_cfg, "_args": vars(a), "_subjects": subs})
     log = runs.Log(d)
-    log(f"{EXP_ID}: 模型 {a.models}；{len(subs)} 名患者、{len(files)} 个 run；workers {a.workers}、gpus {a.gpus}")
+    log(f"{exp_id}: 模型 {a.models}；{len(subs)} 名患者、{len(files)} 个 run；workers {a.workers}、gpus {a.gpus}")
     t0 = time.time()
     if a.workers <= 1:
         df = worker(files, a, cfg, enc_cfg, log, -1)
@@ -163,7 +181,7 @@ def main():
     ok = df[df.status == "ok"] if "status" in df else df.iloc[0:0]
     n_err = int((df.status == "error").sum()) if "status" in df else 0
     n_skip = int((df.status == "skip_exists").sum()) if "status" in df else 0
-    rep = [f"# {EXP_ID}", "", f"- 模型 {a.models}；run {len(files)}；新算 {ok.run_id.nunique()}、已存在跳过 {n_skip}、出错 {n_err}；"
+    rep = [f"# {exp_id}", "", f"- 模型 {a.models}；run {len(files)}；新算 {ok.run_id.nunique()}、已存在跳过 {n_skip}、出错 {n_err}；"
            f"总用时 {(time.time() - t0) / 60:.1f} min（workers {a.workers}）", ""]
     if len(ok):
         g = ok.groupby("model").agg(runs=("run_id", "nunique"), dim=("dim", "first"), n_chseg=("n_chseg", "sum"),
@@ -173,7 +191,7 @@ def main():
     (d / "report.md").write_text("\n".join(rep) + "\n", encoding="utf-8")
     log("\n".join(rep))
     thr = float(ok.ch_seg_per_s.median()) if len(ok) else float("nan")
-    log(f"SUMMARY exp={EXP_ID} models={a.models} ok={len(files) - n_err}/{len(files)} new={ok.run_id.nunique()} "
+    log(f"SUMMARY exp={exp_id} models={a.models} ok={len(files) - n_err}/{len(files)} new={ok.run_id.nunique()} "
         f"skip={n_skip} err={n_err} ch_seg_per_s_med={thr:.1f}")
     if n_err == 0 and files:
         runs.mark_done(d)

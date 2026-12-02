@@ -103,6 +103,120 @@ def owner_embed_accumulators(reader, chans: list[str], picks: list[int], segs: p
     return out
 
 
+def owner_embed_accumulators_multi(reader, chans: list[str], picks: list[int], segs: pd.DataFrame, sfreq: float,
+                                   cfg_obs: dict, encoders: dict, layers: dict, tok: dict, xyz: dict | None = None) -> dict:
+    """P206x（docs/08 R1 / R2，2026-12-02）：与 owner_embed_accumulators 相同的段、屏蔽与按 owner 累加，
+    但每个模型取 layers[模型] 里的若干层（enc.embed_multi），tok[模型] 为真时另累加末层 token 序列相关（toksim）。
+    返回 {模型: dict(owners, channels, layers, emb_sums_L<l>, emb_counts_L<l>, sim_sums_L<l>, sim_counts_L<l>, dim_L<l>,
+                     [toksim_sums, toksim_counts], n_segments, seconds_model, seconds_read, n_chseg)} 或 {模型: {error}}。"""
+    owners = sorted(segs.owner_pair.unique())
+    oi = {o: i for i, o in enumerate(owners)}
+    ci = {c: i for i, c in enumerate(chans)}
+    n_o, n_ch = len(owners), len(chans)
+    st = {}
+    for m in encoders:
+        st[m] = dict(emb={}, ec={l: np.zeros((n_o, n_ch), np.int32) for l in layers[m]},
+                     sim={l: np.zeros((n_o, n_ch, n_ch)) for l in layers[m]},
+                     sc={l: np.zeros((n_o, n_ch, n_ch), np.int32) for l in layers[m]},
+                     ts=np.zeros((n_o, n_ch, n_ch)) if tok.get(m) else None,
+                     tc=np.zeros((n_o, n_ch, n_ch), np.int32) if tok.get(m) else None,
+                     nseg=np.zeros(n_o, np.int32), sec=0.0, n_chseg=0, err=None)
+    t_read = 0.0
+    for r in segs.itertuples(index=False):
+        t0 = time.time()
+        x = reader.segments(picks, np.array([r.start]), r.stop - r.start)[0].astype(np.float64)
+        valid = obs.segment_valid(x, r.owner_pair, r.next_pair, ci, cfg_obs)
+        t_read += time.time() - t0
+        if valid.sum() < 2:
+            continue
+        idx = np.where(valid)[0]
+        xv = np.nan_to_num(x[valid])
+        names = [chans[i] for i in idx]
+        ctx = dict(names=names, xyz=None if xyz is None else np.array([xyz.get(n, (np.nan,) * 3) for n in names], float))
+        o = oi[r.owner_pair]
+        cache = {}
+        for m, enc in encoders.items():
+            s = st[m]
+            if s["err"] is not None:
+                continue
+            t0 = time.time()
+            if enc.sfreq not in cache:
+                cache[enc.sfreq] = resample(xv, sfreq, enc.sfreq).astype(np.float32)
+            try:
+                res = enc.embed_multi(cache[enc.sfreq], ctx, layers[m], bool(tok.get(m)))
+            except Exception as e:  # noqa: BLE001
+                import traceback
+                s["err"] = f"{e!r}"[:300] + " | " + traceback.format_exc()[-800:].replace("\n", " / ")
+                continue
+            s["nseg"][o] += 1
+            for l in layers[m]:
+                E = np.asarray(res[f"L{l}"], np.float64)
+                if l not in s["emb"]:
+                    s["emb"][l] = np.zeros((n_o, n_ch, E.shape[1]))
+                ok = np.isfinite(E).all(axis=1)
+                io, Eo = idx[ok], E[ok]
+                s["emb"][l][o, io] += Eo
+                s["ec"][l][o, io] += 1
+                if l == layers[m][0]:
+                    s["n_chseg"] += int(ok.sum())
+                if len(io) >= 2:                         # 静态相似度：与 owner_embed_accumulators 相同
+                    Ec = Eo - Eo.mean(axis=0, keepdims=True)
+                    nrm = np.linalg.norm(Ec, axis=1)
+                    good = nrm > 0
+                    if good.sum() >= 2:
+                        Ec, ig = Ec[good] / nrm[good, None], io[good]
+                        s["sim"][l][o][np.ix_(ig, ig)] += Ec @ Ec.T
+                        s["sc"][l][o][np.ix_(ig, ig)] += 1
+            if tok.get(m) and "toksim" in res:
+                S = np.asarray(res["toksim"], np.float64)
+                okp = np.isfinite(S)
+                sub = s["ts"][o][np.ix_(idx, idx)]
+                sub[okp] += S[okp]
+                s["ts"][o][np.ix_(idx, idx)] = sub
+                cnt = s["tc"][o][np.ix_(idx, idx)]
+                cnt[okp] += 1
+                s["tc"][o][np.ix_(idx, idx)] = cnt
+            s["sec"] += time.time() - t0
+    out = {}
+    for m, s in st.items():
+        if s["err"] is not None:
+            out[m] = dict(error=s["err"])
+            continue
+        d = dict(owners=np.array(owners), channels=np.array(chans), layers=np.array(layers[m]), n_segments=s["nseg"],
+                 seconds_model=np.float64(s["sec"]), n_chseg=np.int64(s["n_chseg"]), seconds_read=np.float64(t_read))
+        for l in layers[m]:
+            D = s["emb"][l].shape[2] if l in s["emb"] else 0
+            d[f"emb_sums_L{l}"] = (s["emb"][l] if D else np.zeros((n_o, n_ch, 0))).astype(np.float32)
+            d[f"emb_counts_L{l}"] = s["ec"][l]
+            d[f"sim_sums_L{l}"] = s["sim"][l].astype(np.float32)
+            d[f"sim_counts_L{l}"] = s["sc"][l]
+            d[f"dim_L{l}"] = np.int64(D)
+        if s["ts"] is not None:
+            d["toksim_sums"] = s["ts"].astype(np.float32)
+            d["toksim_counts"] = s["tc"]
+        out[m] = d
+    return out
+
+
+def pool_from_multi(accs: list[dict], key: str) -> "EmbedPool":
+    """从 owner_embed_accumulators_multi 的 npz 建 EmbedPool：key = "L<l>"（该层的表征与静态相似度）或 "toksim"
+    （只有相似度：表征维数记 1、全 0，fm_blocks 的 Ms 里 smean / smax 就是 token 序列相关；cos 列无意义，调用方丢掉）。"""
+    conv = []
+    for a in accs:
+        if key == "toksim":
+            if "toksim_sums" not in a:
+                continue
+            k, n = a["toksim_sums"].shape[:2]
+            conv.append(dict(owners=a["owners"], channels=a["channels"], emb_sums=np.zeros((k, n, 1), np.float32),
+                             emb_counts=np.zeros((k, n), np.int32), sim_sums=a["toksim_sums"], sim_counts=a["toksim_counts"],
+                             dim=np.int64(1)))
+        else:
+            conv.append(dict(owners=a["owners"], channels=a["channels"], emb_sums=a[f"emb_sums_{key}"],
+                             emb_counts=a[f"emb_counts_{key}"], sim_sums=a[f"sim_sums_{key}"],
+                             sim_counts=a[f"sim_counts_{key}"], dim=a[f"dim_{key}"]))
+    return EmbedPool(conv)
+
+
 class EmbedPool:
     """把一名患者各 run 的表征累加量合到患者级通道表上，按“可用 owner 集合”求平均（与 baselines.ObsPool 同一写法）。"""
 

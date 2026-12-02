@@ -30,7 +30,8 @@ class Encoder:
 
 
 class SpecTest(Encoder):
-    """测试用：每个通道各频段的对数平均功率（Hanning 窗 FFT）。只用段内数据，确定性。"""
+    """测试用：每个通道各频段的对数平均功率（Hanning 窗 FFT）。只用段内数据，确定性。
+    embed_multi（测试用）：“第 l 层” = 只用前 l 个频段（其余为 0）；toksim = 每个通道 4 个时间小窗的频段功率序列的相关。"""
 
     def __init__(self, sfreq: float = 256.0, bands: dict | None = None, **_):
         self.sfreq = float(sfreq)
@@ -42,6 +43,20 @@ class SpecTest(Encoder):
         f = np.fft.rfftfreq(xd.shape[1], 1 / self.sfreq)
         cols = [P[:, (f >= lo) & (f < hi)].mean(axis=1) for lo, hi in self.bands.values()]
         return np.log(np.stack(cols, axis=1) + 1e-12)
+
+    n_layers = 5
+
+    def embed_multi(self, x, ctx, layers, tok=False):
+        E = self.embed(x, ctx)
+        out = {}
+        for l in layers:
+            v = E.copy(); v[:, l:] = 0.0; out[f"L{l}"] = v
+        if tok:
+            T = np.stack([self.embed(c, ctx) for c in np.array_split(x, 4, axis=1)], axis=1)   # (n, 4, 频段)
+            z = (T - T.mean(axis=1, keepdims=True)).reshape(len(x), -1)
+            z = z / np.maximum(np.linalg.norm(z, axis=1, keepdims=True), 1e-12)
+            out["toksim"] = z @ z.T
+        return out
 
 
 def _zscore(x: np.ndarray) -> np.ndarray:
@@ -58,6 +73,66 @@ def randomize(module, seed: int) -> int:
         if hasattr(m, "reset_parameters") and callable(m.reset_parameters):
             m.reset_parameters(); n += 1
     return n
+
+
+# ---------------- P206x（docs/08 R1 / R2，2026-12-02）：中间层与逐时间步 token ----------------
+# 每个模型的 embed_multi(x, ctx, layers, tok) → {"L<l>": (n_ch, D)（l 为 1 起的层号；不可用行 NaN）, "toksim": (n_ch, n_ch)}
+#   末层 l = 层数 时直接用 P206 的读法（与 embed 逐位相同）；中间层用 forward hook 取该层输出，按 P206 同样的方式池化
+#   toksim（R1，只有带时间维的模型）：末层逐时间步 token 的序列相关 = 每个通道 token 矩阵减去时间均值、展平、单位化后的内积
+# 层号（前 1/3、中间、末层）由 layer_set() 统一给出；探查结果见 pvb-p206x-probe-1（12-02）
+
+
+def layer_set(n_layers: int) -> list[int]:
+    """docs/08 R2：前 1/3、中间、末层（1 起的层号）。"""
+    return sorted({max(1, round(n_layers / 3)), max(1, round(n_layers / 2)), n_layers})
+
+
+def _first_tensor(o):
+    import torch
+    if isinstance(o, torch.Tensor):
+        return o
+    if isinstance(o, (tuple, list)):
+        for x in o:
+            t = _first_tensor(x)
+            if t is not None:
+                return t
+    return None
+
+
+class _Hooks:
+    """在 blocks[l - 1] 上挂 hook，把 reduce(输出) 按调用顺序存进 self.out[l]。"""
+
+    def __init__(self, blocks, layers, reduce):
+        self.out = {l: [] for l in layers}
+        self.h = [blocks[l - 1].register_forward_hook(
+            lambda _m, _i, o, _l=l: self.out[_l].append(reduce(_first_tensor(o)).float().cpu().numpy())) for l in layers]
+
+    def close(self):
+        for h in self.h:
+            h.remove()
+
+
+def token_sim(tok):
+    """tok (n, T, D) torch → (n, n) numpy：每个通道去掉时间均值后展平、单位化，两两内积（token 序列的相关）。"""
+    z = tok.float() - tok.float().mean(dim=1, keepdim=True)
+    z = z.reshape(z.shape[0], -1)
+    z = z / z.norm(dim=1, keepdim=True).clamp(min=1e-12)
+    return (z @ z.T).cpu().numpy().astype(np.float64)
+
+
+def _scatter(n, ok, parts, D=None):
+    """按 ok 掩码把有效行放回 n 行（其余 NaN）。"""
+    v = np.vstack(parts) if parts else np.zeros((0, D or 0))
+    out = np.full((n, v.shape[1]), np.nan, np.float32)
+    out[ok] = v
+    return out
+
+
+def _scatter_sim(n, ok, S):
+    out = np.full((n, n), np.nan)
+    idx = np.where(ok)[0]
+    out[np.ix_(idx, idx)] = S
+    return out
 
 
 class _Univariate(Encoder):
@@ -90,6 +165,31 @@ class ChronosEnc(_Univariate):
             emb, _ = self.p.embed(self.torch.from_numpy(np.ascontiguousarray(xb)))
         return emb.float().mean(dim=1).cpu().numpy()
 
+    n_layers = 24
+
+    def embed_multi(self, x, ctx, layers, tok=False):
+        """中间层 = encoder.block[l − 1] 的输出在 token 上取平均；末层 = embed（P206）；toksim 用 embed 的 token 序列（去掉末尾 EOS）。"""
+        xs = self._series(np.asarray(x, np.float32))
+        blocks = self.p.model.model.encoder.block
+        mid = [l for l in layers if l != len(blocks)]
+        H = _Hooks(blocks, mid, lambda t: t.mean(dim=1))
+        last, toks = [], []
+        try:
+            for i in range(0, len(xs), self.batch):
+                with self.torch.no_grad():
+                    emb, _ = self.p.embed(self.torch.from_numpy(np.ascontiguousarray(xs[i:i + self.batch])))
+                last.append(emb.float().mean(dim=1).cpu().numpy())
+                if tok:
+                    toks.append(emb[:, :-1] if emb.shape[1] == xs.shape[1] + 1 else emb)
+        finally:
+            H.close()
+        out = {f"L{l}": np.vstack(H.out[l]).astype(np.float32) for l in mid}
+        if len(blocks) in layers:
+            out[f"L{len(blocks)}"] = np.vstack(last).astype(np.float32)
+        if tok:
+            out["toksim"] = token_sim(self.torch.cat(toks))
+        return out
+
 
 class MomentEnc(_Univariate):
     """MOMENT-1-large（embedding 任务）：输入固定 n_times（512）个点；短的左侧补零并用 input_mask 标出，长的取最后 n_times 个。"""
@@ -114,6 +214,30 @@ class MomentEnc(_Univariate):
         with t.no_grad():
             o = self.m(x_enc=t.from_numpy(x).to(self.dev), input_mask=t.from_numpy(mask).to(self.dev))
         return o.embeddings.float().cpu().numpy()
+
+    n_layers = 24
+
+    def embed_multi(self, x, ctx, layers, tok=False):
+        """中间层 = encoder.block[l − 1] 的输出在 patch 上取平均；末层 = embeddings（P206）；toksim 用最后一个 block 的 patch 序列。"""
+        xs = self._series(np.asarray(x, np.float32))
+        blocks = self.m.encoder.block
+        L = len(blocks)
+        mid = [l for l in layers if l != L]
+        H = _Hooks(blocks, mid, lambda t_: t_.mean(dim=1))
+        tk = []
+        ht = blocks[L - 1].register_forward_hook(lambda _m, _i, o: tk.append(_first_tensor(o).detach())) if tok else None
+        try:
+            last = [self._embed_batch(xs[i:i + self.batch]) for i in range(0, len(xs), self.batch)]
+        finally:
+            H.close()
+            if ht is not None:
+                ht.remove()
+        out = {f"L{l}": np.vstack(H.out[l]).astype(np.float32) for l in mid}
+        if L in layers:
+            out[f"L{L}"] = np.vstack(last).astype(np.float32)
+        if tok:
+            out["toksim"] = token_sim(self.torch.cat(tk))
+        return out
 
 
 # ---------------- braindecode 的 iEEG 模型（接口按 pvb-p206a3-smoke-4 的冒烟报告，2026-11-27） ----------------
@@ -191,6 +315,38 @@ class BrainBERTEnc(Encoder):
     def embed(self, x, ctx):
         return self.features(x, ctx)
 
+    n_layers = 6
+
+    def embed_multi(self, x, ctx, layers, tok=False):
+        """中间层 = transformer.layers[l − 1] 的输出 (B, 帧, 768) 在帧上取平均；末层 = features（P206）；toksim 用末层的帧序列。"""
+        if self.reref == "laplacian":
+            x = laplacian_nearest2(x, ctx.get("xyz"))
+        ok = np.isfinite(x).all(axis=1)
+        xo = np.ascontiguousarray(x[ok], np.float32)
+        blocks = self.m.transformer.layers
+        L = len(blocks)
+        mid = [l for l in layers if l != L]
+        H = _Hooks(blocks, mid, lambda t_: t_.mean(dim=1))
+        last, toks = [], []
+        t = self.torch
+        try:
+            for i in range(0, len(xo), self.batch):
+                with t.no_grad():
+                    f = self.m(t.from_numpy(xo[i:i + self.batch, None, :]).to(self.dev), return_features=True)
+                e = f["tokens"][:, 0].mean(dim=1) if self.readout == "all_frames" else f["embedding"]
+                last.append(e.float().cpu().numpy())
+                if tok:
+                    toks.append(f["tokens"][:, 0])
+        finally:
+            H.close()
+        n = len(x)
+        out = {f"L{l}": _scatter(n, ok, H.out[l], 768) for l in mid}
+        if L in layers:
+            out[f"L{L}"] = _scatter(n, ok, last, 768)
+        if tok and ok.sum() >= 2:
+            out["toksim"] = _scatter_sim(n, ok, token_sim(t.cat(toks)))
+        return out
+
 
 class MVPFormerEnc(Encoder):
     """MVPFormer-S / -M（512 Hz；每个 token = 5 s = 2560 点；多通道一起输入，通道之间有相对位置注意力，最多 128 通道）。
@@ -210,6 +366,29 @@ class MVPFormerEnc(Encoder):
         with t.no_grad():
             f = self.m(t.from_numpy(np.ascontiguousarray(x[None], np.float32)).to(self.dev), return_features=True)
         return f["tokens"][0].mean(dim=1).float().cpu().numpy()        # (C, D)
+
+    @property
+    def n_layers(self):
+        return len(self.m.blocks)
+
+    def embed_multi(self, x, ctx, layers, tok=False):
+        """中间层 = blocks[l − 1] 的输出 (1, 段, C, D) → (C, D)（段上平均）；末层 = embed（P206）。没有时间维 → 不做 toksim。"""
+        if len(x) > self.max_ch:
+            raise ValueError(f"通道数 {len(x)} > 模型上限 {self.max_ch}")
+        blocks = self.m.blocks
+        L = len(blocks)
+        mid = [l for l in layers if l != L]
+        H = _Hooks(blocks, mid, lambda t_: t_[0].mean(dim=0))
+        t = self.torch
+        try:
+            with t.no_grad():
+                f = self.m(t.from_numpy(np.ascontiguousarray(x[None], np.float32)).to(self.dev), return_features=True)
+        finally:
+            H.close()
+        out = {f"L{l}": H.out[l][0].astype(np.float32) for l in mid}
+        if L in layers:
+            out[f"L{L}"] = f["tokens"][0].mean(dim=1).float().cpu().numpy()
+        return out
 
 
 class PopTEnc(Encoder):
@@ -255,6 +434,32 @@ class PopTEnc(Encoder):
         if tok.shape[0] == ok.sum() + 1:                # 去掉 CLS
             tok = tok[1:]
         out[ok] = tok.reshape(int(ok.sum()), -1).float().cpu().numpy()
+        return out
+
+    n_layers = 6
+
+    def embed_multi(self, x, ctx, layers, tok=False):
+        """中间层 = transformer_encoder.layers[l − 1] 的输出 (1, C + 1, 512) 去掉 CLS；末层 = embed（P206）。没有时间维 → 不做 toksim。"""
+        F = self.bb.features(x, ctx)
+        n = len(x)
+        ok = np.isfinite(F).all(axis=1)
+        if ok.sum() < 2:
+            return {f"L{l}": np.full((n, 512), np.nan, np.float32) for l in layers}
+        m = self._model(int(ok.sum()))
+        blocks = m.transformer_encoder.layers
+        L = len(blocks)
+        mid = [l for l in layers if l != L]
+        k = int(ok.sum())
+        H = _Hooks(blocks, mid, lambda t_: t_[0, 1:] if t_.shape[1] == k + 1 else t_[0])
+        try:
+            last = self.embed(x, ctx)
+        finally:
+            H.close()
+        out = {}
+        for l in mid:
+            v = np.full((n, 512), np.nan, np.float32); v[ok] = H.out[l][0]; out[f"L{l}"] = v
+        if L in layers:
+            out[f"L{L}"] = last
         return out
 
 

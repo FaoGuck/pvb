@@ -1,5 +1,9 @@
 #!/usr/bin/env python
-"""P206x：P206 的稳健性检查 R3（PCA 维数）与 R4（梯度提升树预测头）。docs/08（🔒 2026-12-02，探索性，不改 P206 判定）。
+"""P206x：P206 的稳健性检查 R1（token 时间相关）、R2（中间层）、R3（PCA 维数）、R4（梯度提升树预测头）。
+docs/08（🔒 2026-12-02，探索性，不改 P206 判定）。
+  R1：在 P206 的末层特征之外加 Ms′ = token 序列相关 S_tok(e1, r)、S_tok(e2, r) 的均值与最大值（p206_extract.py --multi 的 toksim，
+      与 B2 同一套按 owner 累加 / 可用折规则）；只对有逐时间步 token 的模型（BrainBERT、Chronos、MOMENT 及随机初始化）
+  R2：--layer-pos first | mid：表征换成前 1/3 层或中间层（--multi 存的两层），其余与 P206 完全相同
 
 与 scripts/p206_eval.py 的关系：评估集、折、可用折、特征块、观测池全部直接调用它的 load_subject / 同一份 cv_predict；
 只改一处——
@@ -38,6 +42,8 @@ from pvb.t2 import baselines as bl, fm  # noqa: E402
 
 MAIN, SECOND = pe.MAIN, pe.SECOND
 COMPS = [("B0+M", "B0"), ("B0+M", "B0+B2"), ("B3+M", "B3")]
+TOK_MODELS = {"brainbert", "chronos", "moment"}
+FS_R1 = {**pe.FS, "M": ["Mh", "Ms", "Ms2"], "B0+M": ["B0", "Mh", "Ms", "Ms2"], "B3+M": ["B0", "B1", "B2", "Mh", "Ms", "Ms2"]}
 GBT_GRID = [(3, 0.05), (3, 0.1), (6, 0.05), (6, 0.1)]      # (max_depth, learning_rate)；max_iter 200、min_samples_leaf 20
 
 
@@ -67,7 +73,37 @@ def gbt_fit_predict_z(Ltr, ytr, Lte, Ztr, Zte, C, task="reg"):
     return _gbt(np.hstack([np.asarray(Ltr, np.float64), Ztr]), ytr, np.hstack([np.asarray(Lte, np.float64), Zte]), C)
 
 
-def run_part(sub: str, cfg: dict, data: Path, part: str, check: str):
+def model_pool(sub: str, cfg: dict, data: Path, part: str, check: str, layer_pos: str):
+    """→ (extra, feature_sets, 说明) 或 (None, None, 原因)。"""
+    pc = cfg["p206"]
+    files = sorted(glob.glob(str(data / pc["fm_dir"] / part / sub / "*_emb.npz")))
+    xfiles = sorted(glob.glob(str(data / pc.get("fmx_dir", "t2/d5/fmx") / part / sub / "*_embx.npz")))
+    if check in ("R3", "R4"):
+        if not files:
+            return None, None, "没有表征文件"
+        ep = fm.EmbedPool([dict(np.load(f, allow_pickle=False)) for f in files])
+        return fm.make_extra(ep), pe.FS, ""
+    if not xfiles:
+        return None, None, "没有多层表征文件"
+    ax = [dict(np.load(f, allow_pickle=False)) for f in xfiles]
+    if check == "R2":
+        lays = sorted(int(x) for x in ax[0]["layers"])
+        l = lays[0] if layer_pos == "first" else lays[-1]
+        ep = fm.pool_from_multi(ax, f"L{l}")
+        return fm.make_extra(ep), pe.FS, f"层 {l}"
+    if not files:                                      # R1
+        return None, None, "没有表征文件"
+    ep = fm.EmbedPool([dict(np.load(f, allow_pickle=False)) for f in files])
+    tp = fm.pool_from_multi(ax, "toksim")
+
+    def extra(units, allowed):
+        b = fm.fm_blocks(units, ep, allowed)
+        b["Ms2"] = fm.fm_blocks(units, tp, allowed)["Ms"][:, 1:]        # 去掉无意义的 cos 列
+        return b
+    return extra, FS_R1, "末层 + token 相关"
+
+
+def run_part(sub: str, cfg: dict, data: Path, part: str, check: str, layer_pos: str = ""):
     t0 = time.time()
     if check == "R4":                                  # 子进程里替换预测头（cv_predict 按模块属性调用）
         bl._fit_predict, bl._fit_predict_z = gbt_fit_predict, gbt_fit_predict_z
@@ -91,12 +127,11 @@ def run_part(sub: str, cfg: dict, data: Path, part: str, check: str):
         model, sets = "baseline", pe.BASE_SETS
         pr, _ = bl.cv_predict(r, fold_of, pool, sets, cb_reg, target="amp_log", task="reg", source=u)
     else:
-        files = sorted(glob.glob(str(data / pc["fm_dir"] / part / sub / "*_emb.npz")))
-        if not files:
-            return {**info, "note": f"{part}: 没有表征文件"}, [], None, f"MISS {sub} {part}"
-        ep = fm.EmbedPool([dict(np.load(f, allow_pickle=False)) for f in files])
+        extra, fsets, why = model_pool(sub, cfg, data, part, check, layer_pos)
+        if extra is None:
+            return {**info, "note": f"{part}: {why}"}, [], None, f"MISS {sub} {part}: {why}"
         model, sets = part, list(pe.M_SETS)
-        kw = dict(feature_sets=pe.FS, extra=fm.make_extra(ep), pca_blocks=("Mh",), n_pc=int(pc["n_pc"]))
+        kw = dict(feature_sets=fsets, extra=extra, pca_blocks=("Mh",), n_pc=int(pc["n_pc"]))
         pr, _ = bl.cv_predict(r, fold_of, pool, sets, cb_reg, target="amp_log", task="reg", source=u, **kw)
     for s in sets:
         rows.append(dict(subject=sub, model=model, feature_set=s, metric=MAIN, value=bl.safe_spearman(r.amp_log, pr[s]),
@@ -131,7 +166,8 @@ def group_table(met: pd.DataFrame, models: list[str]) -> pd.DataFrame:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/datasets/p_d5_ds004080.yaml")
-    ap.add_argument("--check", choices=["R3", "R4"], required=True)
+    ap.add_argument("--check", choices=["R1", "R2", "R3", "R4"], required=True)
+    ap.add_argument("--layer-pos", choices=["first", "mid"], default="mid", help="R2：前 1/3 层或中间层")
     ap.add_argument("--n-pc", default="", help="R3：PCA 维数，逗号分隔可给多个（每个一个运行目录，依次跑）")
     ap.add_argument("--models", required=True)
     ap.add_argument("--subjects", default="")
@@ -159,14 +195,20 @@ def one(a, n_pc: int):
     if a.check == "R3":
         cfg["p206"]["n_pc"] = n_pc
         exp = f"P206x_R3_npc{n_pc}"
-    else:
+    elif a.check == "R4":
         exp = "P206x_R4_gbt"
+    elif a.check == "R2":
+        exp = f"P206x_R2_{a.layer_pos}"
+    else:
+        exp = "P206x_R1_tok"
     data = Path(os.environ["PRJ_DATA"])
     if a.subjects == "all":
         subs = sorted(Path(f).name[: -len("_labels.parquet")] for f in glob.glob(str(data / cfg["labels_dir"] / "*_labels.parquet")))
     else:
         subs = [s for s in a.subjects.split(",") if s] or cfg["subjects_gate"]
     models = [m for m in a.models.split(",") if m]
+    if a.check == "R1":                                # 只有带时间维 token 的模型（docs/08 R1）
+        models = [m for m in models if m.removesuffix("-rand") in TOK_MODELS]
     d = runs.new_run_dir(Path(os.environ["PRJ_OUT"]), exp)
     runs.write_snapshot(d, {**cfg, "_args": vars(a), "_subjects": subs, "_gbt_grid": GBT_GRID if a.check == "R4" else None})
     log = runs.Log(d)
@@ -174,7 +216,7 @@ def one(a, n_pc: int):
     jobs = [(s, p) for s in subs for p in ["baseline"] + models]
     I, M, PRs = [], [], []
     with ProcessPoolExecutor(max_workers=max(1, min(a.procs, len(jobs)))) as ex:
-        futs = {ex.submit(run_part, s, cfg, data, p, a.check): (s, p) for s, p in jobs}
+        futs = {ex.submit(run_part, s, cfg, data, p, a.check, a.layer_pos): (s, p) for s, p in jobs}
         for fu in as_completed(futs):
             s, p = futs[fu]
             try:

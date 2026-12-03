@@ -68,21 +68,27 @@ def estimators(e: np.ndarray, pair: np.ndarray, chan: np.ndarray, run: np.ndarra
     return {"a": a, "b": b, "c": c}
 
 
-def additive_loo(e: np.ndarray, pair: np.ndarray, chan: np.ndarray, iters: int = 50) -> np.ndarray:
-    """一半上的双因素加性拟合 μ + a_p + b_r（交替最小二乘），再做留一修正：
-    f_loo = (f − h·e) / (1 − h)，h ≈ 1/n_p + 1/n_r − 1/N（加性模型帽子矩阵对角的近似）→ 不把单位自己的交互项算进加性部分。
-    （实现说明，12-03：锁定文本写“e_even 对 [â, b̂] 最小二乘”；那样会因 â、b̂ 自带噪声而把加性份额压低（回归衰减），模拟测试复现了。
-    双因素拟合是同一个量（加性合计）的无衰减估计。）"""
+def additive_loo(e: np.ndarray, pair: np.ndarray, chan: np.ndarray, h_max: float = 0.9, slope: np.ndarray | None = None) -> np.ndarray:
+    """一半上的双因素加性拟合 μ + a_p + b_r（普通最小二乘，固定效应），再做**精确**留一：f_loo = (f − h·e) / (1 − h)，
+    h = 帽子矩阵对角 x_i (XᵀX)⁺ x_iᵀ → 不把单位自己的交互项算进加性部分；h > h_max（几乎只由自己决定、没有外部信息）的单位记 NaN。
+    （实现说明 12-03：①锁定文本写“e_even 对 [â, b̂] 最小二乘”，有回归衰减（模拟复现）→ 改双因素拟合，估计同一个量；
+     ②第一版用 h ≈ 1/n_p + 1/n_r 的近似，在真实数据的稀疏设计（很多记录电极只出现在一两个刺激对里）下不准，
+       表现为交互份额随刺激对大小变化（全部 0.744 vs 单位 ≥ 20 的刺激对 0.410）→ 改为精确杠杆值，并加稀疏设计的模拟测试）"""
     pi = pd.factorize(pair)[0]; ci = pd.factorize(chan)[0]
-    n_p = np.bincount(pi); n_c = np.bincount(ci); N = len(e)
-    mu = e.mean(); a = np.zeros(n_p.size); b = np.zeros(n_c.size)
-    for _ in range(iters):
-        a = np.bincount(pi, e - mu - b[ci]) / n_p
-        b = np.bincount(ci, e - mu - a[pi]) / n_c
-        b -= b.mean(); mu = float(np.mean(e - a[pi] - b[ci]))
-    f = mu + a[pi] + b[ci]
-    h = np.clip(1 / n_p[pi] + 1 / n_c[ci] - 1 / N, 0, 0.95)
-    return (f - h * e) / (1 - h)
+    N, P_, C_ = len(e), pi.max() + 1, ci.max() + 1
+    X = np.zeros((N, P_ + C_))
+    X[np.arange(N), pi] = 1.0; X[np.arange(N), P_ + ci] = 1.0      # 截距含在两组哑变量里（秩亏，用伪逆）
+    if slope is not None:                              # 附加（未锁定）：每个刺激对自己的距离斜率 β_p · (log d − 该刺激对的均值)
+        Z = np.zeros((N, P_))
+        sc = slope - pd.Series(slope).groupby(pi).transform("mean").to_numpy()
+        Z[np.arange(N), pi] = sc
+        X = np.hstack([X, Z])
+    G = np.linalg.pinv(X.T @ X)
+    f = X @ (G @ (X.T @ e))
+    h = np.einsum("ij,jk,ik->i", X, G, X)
+    out = (f - h * e) / (1 - np.minimum(h, 0.999))
+    out[h > h_max] = np.nan
+    return out
 
 
 def resid(q: np.ndarray, X: list[np.ndarray]) -> np.ndarray:
@@ -96,7 +102,7 @@ def resid(q: np.ndarray, X: list[np.ndarray]) -> np.ndarray:
     return out
 
 
-def decompose(e_o: np.ndarray, e_e: np.ndarray, q: np.ndarray, pair, chan, run, n_runs: int) -> dict:
+def decompose(e_o: np.ndarray, e_e: np.ndarray, q: np.ndarray, pair, chan, run, n_runs: int, logd=None) -> dict:
     S = _cov(e_o, e_e)
     out = {"S": S}
     if not np.isfinite(S) or S <= 0:
@@ -112,6 +118,10 @@ def decompose(e_o: np.ndarray, e_e: np.ndarray, q: np.ndarray, pair, chan, run, 
              "B3_after_pair": _cov(resid(q, [E["a"]]), ehp) / S,
              "B3_after_recv": _cov(resid(q, [E["b"]]), ehp) / S,
              "B3_after_additive": _cov(resid(q, [f]), ehp) / S}
+        if logd is not None:                           # 附加（未锁定，12-03 合理性检查后加）：加性 + 刺激对特有的距离斜率
+            fs = additive_loo(eh, pair, chan, slope=logd)
+            r["x_share_additive_slope"] = _cov(fs, ehp) / S
+            r["x_B3_after_additive_slope"] = _cov(resid(q, [fs]), ehp) / S
         for k, v in r.items():
             acc.setdefault(k, []).append(v)
     out.update({k: float(np.nanmean(v)) if np.isfinite(v).any() else np.nan for k, v in acc.items()})
@@ -138,8 +148,9 @@ def subject_rows(g: pd.DataFrame) -> list[dict]:
     rows = []
     # 主分析：去掉折外 B0
     e_o, e_e = y_o - g.p_B0.to_numpy(float), y_e - g.p_B0.to_numpy(float)
-    rows.append({**base, "variant": "main", "bin": "all", **decompose(e_o, e_e, q, pair, chan, run, n_runs)})
     d = g.dist_mm.to_numpy(float)
+    rows.append({**base, "variant": "main", "bin": "all",
+                 **decompose(e_o, e_e, q, pair, chan, run, n_runs, logd=np.log(np.maximum(d, 1.0)))})
     for lo, hi in BINS:                                   # 按距离分段（每段内各自的 S）
         m = (d >= lo) & (d < hi)
         if m.sum() >= 30:
@@ -171,7 +182,8 @@ def boot_median(v: np.ndarray, B: int = 10000, seed: int = 0) -> tuple[float, fl
 
 
 SHARES = ["share_pair", "share_run", "share_recv", "share_additive", "share_interaction", "share_B3",
-          "B3_after_pair", "B3_after_recv", "B3_after_additive"]
+          "B3_after_pair", "B3_after_recv", "B3_after_additive",
+          "x_share_additive_slope", "x_B3_after_additive_slope"]    # x_ = 附加（未锁定）
 
 
 def word(x):

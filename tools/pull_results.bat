@@ -3,7 +3,7 @@ rem 来自 S2R 505b298 的 tools/pull_*.bat，2026-11-26 复制并改前缀为 p
 chcp 65001 >nul
 rem Download Bucket pvb/data/ and pvb/out/  ->  local data\ and out\   (only new/changed files, never deletes)
 rem data/raw/ (42 GB) is excluded on purpose.
-rem Big binary intermediates (*.h5 *.npy *.pt) stay in the Bucket by default (external link is ~2-4 MB/s).
+rem Big binary intermediates (*.h5 *.npy *.pt) stay in the Bucket by default (external link is ~2-4 MB/s); *.npz always stays there.
 rem   pull_results.bat          -> reports, tables, logs, figures only (fast)
 rem   pull_results.bat full     -> also the big files (S3 alone is ~9 GB, ~1 hour)
 rem   pull_results.bat meta     -> also small sidecars under data/raw/ (*.json *.tsv *.txt *.vhdr *.vmrk CHANGES README*, av_ccep ccepData_*.mat ~22 MB), no signal files
@@ -22,8 +22,10 @@ if not exist "%WINSCP%" (
   pause
   exit /b 1
 )
-set "MASK=| raw/; s2r_ref/; models/; *.h5; *.npy; *.pt; *.safetensors; *.filepart"
-if /i "%~1"=="full" set "MASK=| raw/; s2r_ref/; *.filepart"
+rem *.npz (embeddings fm/ fmx/, P208 samples, labels ~ 50 GB and growing) are NEVER pulled, not even with "full":
+rem   they are only used on the cloud, and local disk is limited (Yunkai 2026-12-03). Get a single file with a WinSCP "get" if really needed.
+set "MASK=| raw/; s2r_ref/; models/; *.h5; *.npy; *.npz; *.pt; *.safetensors; *.filepart"
+if /i "%~1"=="full" set "MASK=| raw/; s2r_ref/; *.npz; *.filepart"
 set RAWMETA=
 if /i "%~1"=="meta" set RAWMETA="synchronize local -filemask=""*.json; *.tsv; *.txt; *.vhdr; *.vmrk; CHANGES; README*; ccepData_V1.mat; ccepData_V2.mat; ccepData_init.mat | *.filepart"" ""%ROOT%\data\raw"" ""%REMOTE%/data/raw"""
 if not exist "%ROOT%\data\raw\_manifest" mkdir "%ROOT%\data\raw\_manifest"

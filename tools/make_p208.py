@@ -29,4 +29,40 @@ head = ("# pvb-p208-prep：P208 第 1 步，74 人的观测段样本（每个 ow
         "# （日志里 fm_in 一行是模板带来的，这一步不用，可忽略）\n")
 body = ("workflow:\n  name: pvb-p208-prep\n" + RES.format(storage="400Gi") + "  tasks:\n" + t + "  timeout:\n    exec_timeout: 150m\n")
 (WF / "pvb-p208-prep.yaml").write_text(head + body, encoding="utf-8", newline="\n")
+
+
+# ---------------------------------------------------------------- 训练（scripts/p208_train.py）
+# 一个云任务 4 张卡，每张卡一个进程：procs = [(方式, job_index, job_count), …]；每个进程自己的日志 out/logs/<编号>_<方式><i>.log
+def train_wf(name, procs, args, inner, note):
+    t = ns["chain_task"]("train", "env2", "x", inner, "")
+    t = rep(t, "      PRJ_STEP: scripts/p206_extract.py\n", "      PRJ_STEP: scripts/p208_train.py\n")
+    t = rep(t, '      PRJ_ARGS: "--models x --subjects all --workers 4 --gpus 4"', f'      PRJ_ARGS: "{args}"')
+    t = rep(t, f"    - url: {B}/pvb/data/t2/d5/fm/   # 已有表征（跳过用）\n", "")
+    t = rep(t, "        mkdir -p $FM && cp -as {{input:4}}/. $FM/\n", "")
+    t = rep(t, "        mkdir -p $D5 && cp -as {{input:3}}/. $D5/ && DATA_OK=OK\n",
+            "        T2=$PRJ_DATA/t2/d5\n"
+            "        mkdir -p $T2/ccep_labels $T2/observation $T2/p208 && cp -as {{input:3}}/. $T2/ccep_labels/ && "
+            "cp -as {{input:4}}/. $T2/observation/ && cp -as {{input:5}}/. $T2/p208/ && DATA_OK=OK\n"
+            "        echo \"p208_in: $(ls $T2/p208 | wc -l) 名患者的观测段样本\"\n")
+    t = rep(t, f"    - url: {B}/pvb/data/raw/ds004080/   # 全部 74 人（≈ 269 GiB，内网）\n",
+            f"    - url: {B}/pvb/data/t2/d5/ccep_labels/   # P202 标签\n"
+            f"    - url: {B}/pvb/data/t2/d5/observation/   # P204 观测池（经典特征）与电极表\n"
+            f"    - url: {B}/pvb/data/t2/d5/p208/   # P208 观测段样本（pvb-p208-prep-1）\n")
+    loop = "".join(f"          CUDA_VISIBLE_DEVICES={g} PYTHONPATH=$PRJ_CODE timeout {inner}m $PY $PRJ_STEP --mode {m} --job-index {i} "
+                   f"--job-count {n} $PRJ_ARGS > $PRJ_OUT/logs/${{PRJ_RUN_ID}}_{m}{i}.log 2>&1 &\n          PIDS=\"$PIDS $!\"\n"
+                   for g, (m, i, n) in enumerate(procs))
+    t = rep(t, f"          PYTHONPATH=$PRJ_CODE timeout {inner}m $PY $PRJ_STEP $PRJ_ARGS\n          RC=$?\n",
+            "          PIDS=\"\"\n" + loop +
+            "          RC=0; for P in $PIDS; do wait $P || RC=$?; done\n"
+            "          grep -h \"SUMMARY\\|FAIL\" $PRJ_OUT/logs/${PRJ_RUN_ID}_*.log\n")
+    hd = (f"# {name}：P208 训练（{note}）。由 tools/make_p208.py 生成，不要手改；docs/09（🔒 第 1–5 节）\n"
+          f"# 4 张卡各一个进程：{procs}；每个进程的日志 out/logs/<编号>_<方式><i>.log；结果 out/runs/P208_<方式>_d5/j<i>of<n>/<时间>_<git7>/\n")
+    bd = ("workflow:\n  name: " + name + "\n" + RES.format(storage="100Gi") + "  tasks:\n" + t + f"  timeout:\n    exec_timeout: {inner + 40}m\n")
+    (WF / f"{name}.yaml").write_text(hd + bd, encoding="utf-8", newline="\n")
+
+
+# 闸门试跑（docs/09 第 6 节：实测耗时、看内层验证曲线，之后写死训练细节）：闸门 5 人，方式 A（每人一组 → 25 次训练）与方式 B 各两张卡
+train_wf("pvb-p208-gate", [("A", 0, 2), ("A", 1, 2), ("B", 0, 2), ("B", 1, 2)],
+         "--variants classical,mvpformer_s,mvpformer_s-rand --epochs 30 --patience 5", 90,
+         "闸门 5 人试跑；预计 ≤ 1.5 h、4 卡 ≈ ¥15")
 print("ok")

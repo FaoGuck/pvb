@@ -115,7 +115,8 @@ def main():
         subs = [s for s in a.subjects.split(",") if s] or cfg["subjects_gate"]
     last_k = a.last_k or (2 if a.mode == "B" else 0)
     exp = f"P208_{a.mode}_d5"
-    d = runs.new_run_dir(Path(os.environ["PRJ_OUT"]), exp)
+    # 一个云任务里几个进程同时启动（每卡一个）：运行目录精确到分钟会撞名 → 按任务编号分子目录
+    d = runs.new_run_dir(Path(os.environ["PRJ_OUT"]), exp + (f"/j{a.job_index}of{a.job_count}" if a.job_count > 1 else ""))
     runs.write_snapshot(d, {**cfg, "_args": vars(a), "_subjects": subs, "_last_k": last_k})
     log = runs.Log(d)
     try:

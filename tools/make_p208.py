@@ -65,7 +65,10 @@ def train_wf(name, procs, args, inner, note):
 # 12-03 gate-2 发现模型一侧连距离都学不到（距离与嵌入一起过 LayerNorm）→ 修正预测头、加预热与梯度累积、加 zero 对照后重跑（gate-3）
 # 12-03 gate-3：zero 通过，但加了嵌入反而更差 → 两侧改用 TwoBranchHead（g 初始化为 0）、训练取 2 段平均（编码器计算 ≈ 翻倍）
 #   → 方式 A 分 3 张卡、方式 B（快）1 张卡（gate-4）
+# 12-03 gate-4：模型 ≈ zero，但两侧观测段数量不对等（经典 B2 用全部可用段，模型每单位 2 / 8 段）
+#   → 加 frozen 变体（冻结编码器 + 可用折全部段的平均嵌入 = P206 读法 + 同一个头），微调变体测试时用 128 段（gate-5）
 train_wf("pvb-p208-gate", [("A", 0, 3), ("A", 1, 3), ("A", 2, 3), ("B", 0, 1)],
-         "--variants classical,zero,mvpformer_s,mvpformer_s-rand --epochs 30 --patience 5 --warmup 3 --accum 8 --train-segs 2", 150,
-         "闸门 5 人试跑（12-03 第二次修正预测头后重跑）；预计 ≈ 1.5 h、4 卡 ≈ ¥17")
+         "--variants classical,zero,mvpformer_s-frozen,mvpformer_s-rand-frozen,mvpformer_s,mvpformer_s-rand "
+         "--epochs 30 --patience 5 --warmup 3 --accum 8 --train-segs 2 --test-segs 128", 150,
+         "闸门 5 人试跑（12-03 加 frozen、测试 128 段）；预计 ≈ 1.5–2 h、4 卡 ≈ ¥20")
 print("ok")

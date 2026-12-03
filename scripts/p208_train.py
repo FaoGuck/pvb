@@ -6,7 +6,8 @@
   --mode A：跨患者（docs/09 第 2 节，主）：患者按固定种子分 --groups 组；每个“测试组 G × 测试折 f”训练一次
   --mode B：患者内：每个“患者 × 测试折 f”训练一次（只训练预测头 + 编码器最后 --last-k 层）
   --variants：classical（同一预测头接 [B0, B1, B2]，C4 的主比较）、mvpformer_s、mvpformer_s-rand、
-              zero（嵌入全 0、同一个模型头 → 只剩 B0；硬性冒烟检查，12-03 gate-2 之后加）
+              zero（嵌入全 0、同一个模型头 → 只剩 B0；硬性冒烟检查，12-03 gate-2 之后加）、
+              <模型>-frozen（冻结编码器、可用折全部段的平均嵌入 = P206 读法，接同一个头；12-03 gate-4 之后加）
 一个进程一张卡；--job-index / --job-count 把全部训练任务分给几个云任务。只写预测，不算组水平（scripts/p208_summary.py）。
 输出：$PRJ_OUT/runs/P208_<A|B>_d5/<时间>_<git7>/preds_<job-index>.parquet（subject、unit、stim_pair、channel、fold、amp_log、
       variant、pred、job）、jobs.tsv（每次训练的用时、最好一轮的内层验证分数）、DONE
@@ -107,6 +108,7 @@ def main():
     ap.add_argument("--warmup", type=int, default=3, help="先线性探测的轮数（编码器不求梯度）")
     ap.add_argument("--accum", type=int, default=8, help="每几个刺激对更新一次")
     ap.add_argument("--train-segs", type=int, default=2, help="训练时每个刺激对取几个段、预测取平均")
+    ap.add_argument("--test-segs", type=int, default=8, help="微调变体测试时每个单位最多用几个可用段（很大 = 全部）")
     ap.add_argument("--val-frac", type=float, default=0.15)
     ap.add_argument("--max-jobs", type=int, default=0, help="调试：只跑前几个训练")
     ap.add_argument("--models-dir", default="")
@@ -139,8 +141,9 @@ def main():
         jobs = jobs[: a.max_jobs]
     log(f"训练任务 {len(jobs)} 个（第 {a.job_index} / {a.job_count} 份）")
     tc = p208.TrainCfg(epochs=a.epochs, lr_head=a.lr_head, lr_enc=a.lr_enc, train_encoder=True, patience=a.patience,
-                       warmup_epochs=a.warmup, accum=a.accum, n_train_segments=a.train_segs)
+                       warmup_epochs=a.warmup, accum=a.accum, n_train_segments=a.train_segs, n_test_segments=a.test_segs)
     rows, jrows = [], []
+    frozen_cache: dict = {}                            # {变体: {患者下标: 按折累加的嵌入}}，同一进程内各训练任务共用
     for kind, x, f in jobs:
         if kind == "A":
             tr, va, te = p208.plans_cross_patient(P, groups, x, f, a.val_frac, 0)
@@ -154,6 +157,9 @@ def main():
             try:
                 if v == "classical":
                     pred = p208.run_classical(P, tr, va, te, tc, ys, dev)
+                elif v.endswith("-frozen"):               # 冻结编码器 + 可用折全部段的平均嵌入（P206 读法）+ 同一个头
+                    make, D = enc_factory(v[: -len("-frozen")], enc_cfg, models_dir, dev, 0)
+                    pred = p208.run_frozen(P, tr, va, te, make, tc, ys, dev, cache=frozen_cache.setdefault(v, {}))
                 else:
                     make, D = enc_factory(v, enc_cfg, models_dir, dev, last_k)
                     items = lambda plan: p208.make_items(P, plan, ys)  # noqa: E731

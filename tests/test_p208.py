@@ -11,6 +11,8 @@ log 幅度 = −距离 / 30 + 0.8 ×（记录电极与刺激电极同组）+ 噪
      原来距离与 4D 维嵌入一起过 LayerNorm 时，模型一侧连距离都学不到
   7. 预热（先线性探测）的几轮里编码器参数不变；预热之后才变
   8. （gate-3 后）TwoBranchHead 初始化时与 x 无关（g 的最后一层为 0）：x 换成随机数，输出逐位不变；B0 变了输出才变
+  9. （gate-4 后）frozen 变体（冻结编码器、可用折全部段的平均嵌入）：测试折每个单位都有预测；
+     测试折 owner 的段换成噪声 + 测试折目标打乱 → 预测逐位不变（防泄漏）；训练折的段换成噪声 → 预测改变（灵敏）
 """
 from __future__ import annotations
 
@@ -159,6 +161,24 @@ def test_all():
     o3 = h(torch.randn(20, 64), torch.randn(20, 3))
     assert torch.equal(o1, o2) and not torch.equal(o1, o3), "初始化时输出不应依赖 x、应依赖 B0"
     print("  8 ✓ TwoBranchHead 初始化时只依赖 B0（x 换成随机数输出逐位不变）")
+
+    def run_F(PP):
+        torch.manual_seed(0)
+        tr, va, te = p208.plans_cross_patient(PP, groups, 0, 0, 0.2, 0)
+        ys = p208.target_stats(PP, tr)
+        cf = p208.TrainCfg(epochs=5, lr_head=3e-3, patience=3, seed=0)
+        enc_seed = lambda: (torch.manual_seed(5), tt["TinyEncoder"](16))[1]  # noqa: E731  每次同一组随机权重
+        return p208.run_frozen(PP, tr, va, te, enc_seed, cf, ys, "cpu"), te
+
+    pf, tef = run_F(P)
+    gf = sorted(k for k in pf if k[0] == 0)
+    assert len(gf) == int(tef[0][2].sum()) and np.isfinite([pf[k] for k in gf]).all(), (len(gf), int(tef[0][2].sum()))
+    pf2, _ = run_F(Q)
+    assert all(pf[k] == pf2[k] for k in gf), "frozen：测试折的预测变了（泄漏）"
+    pf3, _ = run_F(R)
+    assert any(pf[k] != pf3[k] for k in gf), "frozen：训练折的段改了预测却没变（不灵敏）"
+    rho = spearmanr([pf[k] for k in gf], P[0].units.amp_log.to_numpy()[[k[1] for k in gf]])[0]
+    print(f"  9 ✓ frozen：{len(gf)} 个预测；测试折换噪声 + 目标打乱 → 逐位不变；训练折换噪声 → 改变（模拟 ρ = {rho:.3f}）")
 
 
 if __name__ == "__main__":

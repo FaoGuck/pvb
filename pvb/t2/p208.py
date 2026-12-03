@@ -429,6 +429,110 @@ def run_model(P: list[Patient], train: list[Item], val: list[Item], test: list[I
     return out
 
 
+def fold_embed_sums(enc, p: Patient, dev) -> tuple[dict, dict]:
+    """冻结编码器：每个段编码一次，按 owner 的折（seg_fold，−1 = 不在评估集里的刺激对）累加 → {折: (n_ch, D) 和}、{折: (n_ch,) 段数}。
+    与 P206 的 EmbedPool 同一读法（按可用 owner 求平均），只是段来自 P208 的样本。"""
+    T = build_torch()["torch"]
+    S, C = {}, {}
+    with T.no_grad():
+        for s in range(len(p.seg_owner)):
+            if not p.seg_valid[s].any():
+                continue
+            E, v = encode_segment(enc, p, s, dev)
+            f = int(p.seg_fold[s])
+            if f not in S:
+                S[f] = np.zeros((len(p.channels), E.shape[1]), np.float64); C[f] = np.zeros(len(p.channels))
+            S[f] += E.float().cpu().numpy() * v[:, None]; C[f] += v
+    return S, C
+
+
+def frozen_features(P: list[Patient], plan, sums: dict, ystats: dict, dev="cpu"):
+    """plan 同 make_items。每个单位：可用折（∉ excl）全部段的平均嵌入 → pair_features；B0 另给。
+    返回 (X (n, 4D), B0 (n, 3), y, keys)；记录电极或刺激电极在可用段里一次都没出现的单位不要。"""
+    T = build_torch()["torch"]
+    from pvb.t2.baselines import b0
+    Xs, Bs, ys, keys = [], [], [], []
+    for pi, excl, mask in plan:
+        p = P[pi]
+        S, C = sums[pi]
+        fs = [f for f in S if f not in excl]
+        if not fs or not mask.any():
+            continue
+        Ssum = sum(S[f] for f in fs); Csum = sum(C[f] for f in fs)
+        Em = T.from_numpy((Ssum / np.maximum(Csum, 1)[:, None]).astype(np.float32)).to(dev)
+        u = p.units
+        mu, sd = ystats[pi]
+        rows = np.where(mask)[0]
+        for pair, g in u.iloc[rows].groupby("stim_pair", sort=True):
+            e1, e2 = (p.ci.get(e) for e in pair_electrodes(pair))
+            if e1 is None or e2 is None:
+                continue
+            rr_all = g.index.to_numpy()
+            rr = np.array([p.ci[c] for c in u.channel.to_numpy()[rr_all]])
+            ok = (Csum[rr] > 0) & (Csum[e1] > 0) & (Csum[e2] > 0)
+            if not ok.any():
+                continue
+            z = pair_features(Em, T.from_numpy(rr[ok]).to(dev), e1, e2).cpu().numpy()
+            Xs.append(z); Bs.append(b0(u.dist_mm.to_numpy(float)[rr_all[ok]]))
+            ys.append(((u.amp_log.to_numpy()[rr_all[ok]] - mu) / sd).astype(np.float32))
+            keys += [(pi, int(r)) for r in rr_all[ok]]
+    if not Xs:
+        return np.zeros((0, 1), np.float32), np.zeros((0, 3)), np.zeros(0, np.float32), []
+    return np.vstack(Xs).astype(np.float32), np.vstack(Bs), np.concatenate(ys), keys
+
+
+def run_frozen(P: list[Patient], train_plan, val_plan, test_plan, enc_factory, cfg: TrainCfg, ystats: dict, dev="cpu",
+               cache: dict | None = None, log=print) -> dict:
+    """frozen 变体（12-03 gate-4 后；docs/09 第 6 节）：冻结编码器 + 可用折**全部段**的平均嵌入（P206 的读法）→ 同一个 TwoBranchHead，
+    训练方式与 run_classical 相同（表格数据，小批量，内层验证早停）。cache：{患者下标: fold_embed_sums}，同一进程内复用。"""
+    tt = build_torch()
+    T = tt["torch"]
+    T.manual_seed(cfg.seed)
+    rng = np.random.default_rng(cfg.seed)
+    cache = {} if cache is None else cache
+    need = sorted({pi for plan in (train_plan, val_plan, test_plan) for pi, _e, _m in plan} - set(cache))
+    if need:
+        enc = enc_factory().to(dev).eval()
+        for pi in need:
+            cache[pi] = fold_embed_sums(enc, P[pi], dev)
+        del enc
+    Xtr, Btr, ytr, _ = frozen_features(P, train_plan, cache, ystats, dev)
+    Xva, Bva, yva, kva = frozen_features(P, val_plan, cache, ystats, dev)
+    Xte, Bte, _, kte = frozen_features(P, test_plan, cache, ystats, dev)
+    bmu, bsd = Btr.mean(axis=0), Btr.std(axis=0); bsd[bsd == 0] = 1
+    to = lambda X: T.from_numpy(np.asarray(X, np.float32)).to(dev)  # noqa: E731
+    tb = lambda B: to((B - bmu) / bsd)  # noqa: E731
+    Xtr_t, Btr_t, ytr_t = to(Xtr), tb(Btr), to(ytr)
+    Xva_t, Bva_t, Xte_t, Bte_t = to(Xva), tb(Bva), to(Xte), tb(Bte)
+    head = tt["TwoBranchHead"](Xtr.shape[1], 3).to(dev)
+    opt = T.optim.AdamW(head.parameters(), lr=cfg.lr_head, weight_decay=cfg.weight_decay)
+    from scipy.stats import spearmanr
+    va_pi = np.array([k[0] for k in kva])
+    best, state, bad = -np.inf, None, 0
+    for ep in range(cfg.epochs * 4):
+        head.train()
+        for b in np.array_split(rng.permutation(len(ytr)), max(1, len(ytr) // 256)):
+            loss = ((head(Xtr_t[b], Btr_t[b]) - ytr_t[b]) ** 2).mean()
+            opt.zero_grad(); loss.backward(); opt.step()
+        head.eval()
+        with T.no_grad():
+            pv = head(Xva_t, Bva_t).cpu().numpy() if len(yva) else np.zeros(0)
+        sc = [spearmanr(yva[va_pi == i], pv[va_pi == i])[0] for i in np.unique(va_pi) if (va_pi == i).sum() >= 5]
+        vs = float(np.nanmean(sc)) if sc else -np.inf
+        if vs > best + 1e-6:
+            best, bad, state = vs, 0, {k: v.detach().clone() for k, v in head.state_dict().items()}
+        else:
+            bad += 1
+            if bad >= cfg.patience * 2:
+                break
+    if state is not None:
+        head.load_state_dict(state)
+    head.eval()
+    with T.no_grad():
+        pt = head(Xte_t, Bte_t).cpu().numpy() if len(kte) else np.zeros(0)
+    return {k: float(v) for k, v in zip(kte, pt)}
+
+
 def run_classical(P: list[Patient], train_plan, val_plan, test_plan, cfg: TrainCfg, ystats: dict, dev="cpu", log=print) -> dict:
     """同一预测头接经典特征 [B0, B1, B2]（C4 的主比较）。特征按每个单位的排除规则算（baselines.build_features）。
     plan 同 make_items：(患者下标, 排除的折, 行掩码)。"""

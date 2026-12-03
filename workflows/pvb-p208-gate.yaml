@@ -1,4 +1,4 @@
-# pvb-p208-gate：P208 训练（闸门 5 人试跑（12-03 第二次修正预测头后重跑）；预计 ≈ 1.5 h、4 卡 ≈ ¥17）。由 tools/make_p208.py 生成，不要手改；docs/09（🔒 第 1–5 节）
+# pvb-p208-gate：P208 训练（闸门 5 人试跑（12-03 加 frozen、测试 128 段）；预计 ≈ 1.5–2 h、4 卡 ≈ ¥20）。由 tools/make_p208.py 生成，不要手改；docs/09（🔒 第 1–5 节）
 # 4 张卡各一个进程：[('A', 0, 3), ('A', 1, 3), ('A', 2, 3), ('B', 0, 1)]；每个进程的日志 out/logs/<编号>_<方式><i>.log；结果 out/runs/P208_<方式>_d5/j<i>of<n>/<时间>_<git7>/
 workflow:
   name: pvb-p208-gate
@@ -16,7 +16,7 @@ workflow:
     args: ["/tmp/entry.sh"]
     environment:
       PRJ_STEP: scripts/p208_train.py
-      PRJ_ARGS: "--variants classical,zero,mvpformer_s,mvpformer_s-rand --epochs 30 --patience 5 --warmup 3 --accum 8 --train-segs 2"
+      PRJ_ARGS: "--variants classical,zero,mvpformer_s-frozen,mvpformer_s-rand-frozen,mvpformer_s,mvpformer_s-rand --epochs 30 --patience 5 --warmup 3 --accum 8 --train-segs 2 --test-segs 128"
       HF_HUB_OFFLINE: "1"
       HF_HUB_DISABLE_TELEMETRY: "1"
       PIP_CONFIG_FILE: /dev/null

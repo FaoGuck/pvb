@@ -13,10 +13,16 @@
   跨患者训练时其他患者的单位（fold g）：只来自 ∉ {g} 的 owner。→ 本患者 fold f 的 owner 段与 fold f 的目标都不进本轮任何训练。
   经典特征（同一预测头的对照）用 baselines.build_features，排除规则相同。
 
-三、模型 = 编码器（每个观测段一次前向 → 每个可用通道一个 D 维向量）+ 预测头 PairHead
-  模型一侧的输入 [E_r, s, E_r ⊙ s, |E_r − s|, 距离]（s = (E_e1 + E_e2) / 2，与 P206 的 Mh 同构，另加距离）；
+三、模型 = 编码器（每个观测段一次前向 → 每个可用通道一个 D 维向量）+ 预测头
+  模型一侧的输入 [E_r, s, E_r ⊙ s, |E_r − s|]（s = (E_e1 + E_e2) / 2，与 P206 的 Mh 同构）+ B0（与经典一侧同一个距离特征）；
   经典一侧的输入 [B0, B1, B2]；两侧是**同一结构**的两层 MLP（C4 原文的“同一预测头”）。
   目标在每名患者内用训练单位的均值 / 标准差标准化（跨患者训练需要；Spearman 不受影响）。
+
+  2026-12-03 闸门 gate-2 后的修正（docs/09 第 6 节）：原来 4D + 1 维一起过 LayerNorm，距离那 1 维被 3 072 维嵌入淹没，
+  微调后的 MVPFormer-S 连距离都没学到（闸门 5 人题 B 中位 −0.01，低于只用距离的 0.30）。现在：
+  ①LayerNorm 只作用于嵌入部分，B0 用训练单位的均值 / 标准差标准化后拼在 LayerNorm 之后（ModelHead）；
+  ②先线性探测再微调：前 warmup_epochs 轮编码器不求梯度、只训练预测头；③每 accum 个刺激对累积一次梯度；
+  ④对照变体 zero（编码器输出全 0，同一个头）= 硬性冒烟检查：它应接近只用距离的 B0。
 """
 from __future__ import annotations
 
@@ -172,6 +178,28 @@ def build_torch():
         def forward(self, z):
             return self.net(z).squeeze(-1)
 
+    class ModelHead(nn.Module):
+        """模型一侧的预测头：与 PairHead 同一个两层 MLP；LayerNorm 只作用于嵌入部分 z（4D 维），
+        B0（3 维，已按训练单位标准化）拼在 LayerNorm 之后，不被高维嵌入淹没。"""
+
+        def __init__(self, d_emb, d_side=3, hidden=256, dropout=0.1):
+            super().__init__()
+            self.norm = nn.LayerNorm(d_emb)
+            self.net = nn.Sequential(nn.Linear(d_emb + d_side, hidden), nn.GELU(), nn.Dropout(dropout), nn.Linear(hidden, 1))
+
+        def forward(self, z, side):
+            return self.net(torch.cat([self.norm(z), side], dim=1)).squeeze(-1)
+
+    class ZeroEncoder(nn.Module):
+        """对照变体 zero：每个通道输出 D 维全 0（没有可训练参数）→ 模型一侧只剩 B0。硬性冒烟检查用。"""
+
+        def __init__(self, D=768):
+            super().__init__()
+            self.D = D
+
+        def forward(self, x):
+            return x.new_zeros((x.shape[0], self.D))
+
     class TinyEncoder(nn.Module):
         """测试用的小编码器（逐通道 1D 卷积 + 时间平均；D = 16）。不是 P208 的模型。"""
 
@@ -194,16 +222,26 @@ def build_torch():
         def forward(self, x):
             return self.m(x[None], return_features=True)["tokens"][0].mean(dim=1)
 
-    return dict(torch=torch, nn=nn, PairHead=PairHead, TinyEncoder=TinyEncoder, MVPFormerSeg=MVPFormerSeg)
+    return dict(torch=torch, nn=nn, PairHead=PairHead, ModelHead=ModelHead, ZeroEncoder=ZeroEncoder,
+                TinyEncoder=TinyEncoder, MVPFormerSeg=MVPFormerSeg)
 
 
-def pair_features(E, ci_r, ci_1, ci_2, dist):
-    """E (n_ch, D)；返回 (n_r, 4D + 1)。有效性由调用方用 unit_ok 判断。"""
+def pair_features(E, ci_r, ci_1, ci_2):
+    """E (n_ch, D)；返回 (n_r, 4D)。有效性由调用方用 unit_ok 判断。距离（B0）另走 ModelHead 的 side 输入。"""
     T = build_torch()["torch"]
     Er = E[ci_r]
     s = 0.5 * (E[ci_1] + E[ci_2])
     s = s.expand_as(Er)
-    return T.cat([Er, s, Er * s, (Er - s).abs(), dist[:, None]], dim=1)
+    return T.cat([Er, s, Er * s, (Er - s).abs()], dim=1)
+
+
+def b0_stats(P: list[Patient], items: list) -> tuple[np.ndarray, np.ndarray]:
+    """B0 = baselines.b0(距离) 的均值 / 标准差，只用训练单位（与 run_classical 对经典特征的标准化同一规则）。"""
+    from pvb.t2.baselines import b0
+    X = np.vstack([b0(P[it.pi].units.dist_mm.to_numpy(float)[it.rows]) for it in items]) if items else np.ones((2, 3))
+    mu, sd = X.mean(axis=0), X.std(axis=0)
+    sd[sd == 0] = 1
+    return mu, sd
 
 
 def unit_ok(valid: np.ndarray, rr: np.ndarray, e1: int, e2: int) -> np.ndarray:
@@ -239,9 +277,11 @@ class TrainCfg:
     lr_enc: float = 1e-5
     train_encoder: bool = True
     weight_decay: float = 1e-2
-    patience: int = 5
+    patience: int = 5                      # 只在预热之后计数
     n_test_segments: int = 8
     seed: int = 0
+    warmup_epochs: int = 3                 # 先线性探测：前几轮编码器不求梯度、只训练预测头
+    accum: int = 8                         # 每 accum 个刺激对（Item）更新一次
 
 
 def _val_score(pred: dict, items: list[Item], P: list[Patient]) -> float:
@@ -267,13 +307,21 @@ def run_model(P: list[Patient], train: list[Item], val: list[Item], test: list[I
     T.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
     enc = enc_factory().to(dev)
-    head = tt["PairHead"](4 * D + 1).to(dev)
-    params = [{"params": head.parameters(), "lr": cfg.lr_head}]
-    if cfg.train_encoder:
-        params.append({"params": enc.parameters(), "lr": cfg.lr_enc})
+    head = tt["ModelHead"](4 * D, 3).to(dev)
+    from pvb.t2.baselines import b0 as _b0
+    b0_mu, b0_sd = b0_stats(P, train)
+
+    def side(p, rows):
+        return T.from_numpy(((_b0(p.units.dist_mm.to_numpy(float)[rows]) - b0_mu) / b0_sd).astype(np.float32)).to(dev)
+
+    params = [{"params": list(head.parameters()), "lr": cfg.lr_head}]
+    enc_params = [q for q in enc.parameters() if q.requires_grad]
+    if cfg.train_encoder and enc_params:
+        params.append({"params": enc_params, "lr": cfg.lr_enc})
     else:
         for q in enc.parameters():
             q.requires_grad_(False)
+    train_enc = cfg.train_encoder and bool(enc_params)
     opt = T.optim.AdamW(params, weight_decay=cfg.weight_decay)
 
     def predict_items(items, n_seg, stochastic=False):
@@ -289,26 +337,29 @@ def run_model(P: list[Patient], train: list[Item], val: list[Item], test: list[I
                 if cand is None or len(cand) == 0:
                     continue
                 rr = np.array([p.ci[c] for c in p.units.channel.to_numpy()[it.rows]])
-                dist = T.from_numpy(p.units.dist_mm.to_numpy()[it.rows].astype(np.float32) / 50.0).to(dev)
+                sd_ = side(p, it.rows)
                 acc = T.zeros(len(rr), device=dev); cnt = T.zeros(len(rr), device=dev)
                 for s in cand:                          # 按顺序取段，直到每个单位都有 n_seg 个有效段（记录电极可能在某些段里被屏蔽）
                     if bool((cnt >= n_seg).all()):
                         break
                     E, vmask = encode_segment(enc, p, int(s), dev)
-                    z = pair_features(E, T.from_numpy(rr).to(dev), e1, e2, dist)
+                    z = pair_features(E, T.from_numpy(rr).to(dev), e1, e2)
                     ok = T.from_numpy(unit_ok(vmask, rr, e1, e2)).to(dev) & (cnt < n_seg)
                     if ok.any():
-                        acc[ok] += head(z[ok]); cnt[ok] += 1
+                        acc[ok] += head(z[ok], sd_[ok]); cnt[ok] += 1
                 pred = (acc / cnt.clamp(min=1)).cpu().numpy()
                 pred[cnt.cpu().numpy() == 0] = np.nan
                 out[(it.pi, it.pair, tuple(it.rows))] = pred
         return out
 
     best, best_state, bad = -np.inf, None, 0
+    accum = max(1, int(cfg.accum))
     for ep in range(cfg.epochs):
-        enc.train(cfg.train_encoder); head.train()
+        warm = ep < cfg.warmup_epochs                  # 预热：编码器不求梯度、eval 模式（只训练预测头）
+        enc.train(train_enc and not warm); head.train()
         order = rng.permutation(len(train))
-        tot, n = 0.0, 0
+        tot, n, k_acc = 0.0, 0, 0
+        opt.zero_grad()
         for i in order:
             it = train[i]
             p = P[it.pi]
@@ -319,24 +370,29 @@ def run_model(P: list[Patient], train: list[Item], val: list[Item], test: list[I
             if s is None:
                 continue
             rr = np.array([p.ci[c] for c in p.units.channel.to_numpy()[it.rows]])
-            E, vmask = encode_segment(enc, p, s, dev)
-            dist = T.from_numpy(p.units.dist_mm.to_numpy()[it.rows].astype(np.float32) / 50.0).to(dev)
-            z = pair_features(E, T.from_numpy(rr).to(dev), e1, e2, dist)
+            with T.set_grad_enabled(train_enc and not warm):
+                E, vmask = encode_segment(enc, p, s, dev)
+            z = pair_features(E, T.from_numpy(rr).to(dev), e1, e2)
             ok = T.from_numpy(unit_ok(vmask, rr, e1, e2)).to(dev)
             if not ok.any():
                 continue
             y = T.from_numpy(it.y).to(dev)
-            loss = ((head(z[ok]) - y[ok]) ** 2).mean()
-            opt.zero_grad(); loss.backward(); opt.step()
+            loss = ((head(z[ok], side(p, it.rows)[ok]) - y[ok]) ** 2).mean()
+            (loss / accum).backward()                  # 每个刺激对同权；累积 accum 个再更新
+            k_acc += 1
+            if k_acc == accum:
+                opt.step(); opt.zero_grad(); k_acc = 0
             tot += float(loss) * int(ok.sum()); n += int(ok.sum())
+        if k_acc:
+            opt.step(); opt.zero_grad()
         vp = predict_items(val, 2)
         vs = _val_score({(k[0], k[1]): v for k, v in vp.items()}, val, P) if val else -tot
-        log(f"    epoch {ep + 1}: 训练 MSE {tot / max(n, 1):.4f}  验证 Spearman {vs:.4f}")
+        log(f"    epoch {ep + 1}{'（预热）' if warm else ''}: 训练 MSE {tot / max(n, 1):.4f}  验证 Spearman {vs:.4f}")
         if vs > best + 1e-6:
             best, bad = vs, 0
             best_state = ({k: v.detach().clone() for k, v in enc.state_dict().items()},
                           {k: v.detach().clone() for k, v in head.state_dict().items()})
-        else:
+        elif not warm:
             bad += 1
             if bad >= cfg.patience:
                 break

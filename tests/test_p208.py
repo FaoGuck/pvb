@@ -7,6 +7,9 @@ log 幅度 = −距离 / 30 + 0.8 ×（记录电极与刺激电极同组）+ 噪
   3. 灵敏：把测试患者另一折（训练折）的 owner 段换成噪声 → 预测改变
   4. 同一预测头接经典特征（这里没有观测池，只有 B0、B1）跑通
   5. 患者内方式 B 跑通
+  6. （12-03 gate-2 后）zero 变体（嵌入全 0）：预测几乎只由距离决定（与 −距离 的 Spearman > 0.9）——
+     原来距离与 4D 维嵌入一起过 LayerNorm 时，模型一侧连距离都学不到
+  7. 预热（先线性探测）的几轮里编码器参数不变；预热之后才变
 """
 from __future__ import annotations
 
@@ -59,7 +62,7 @@ def make_patient(k: int) -> p208.Patient:
                         seg_x=np.stack(X), seg_valid=np.stack(V), seg_owner=np.array(O), xyz=xyz)
 
 
-CFG = p208.TrainCfg(epochs=3, lr_head=3e-3, lr_enc=1e-3, patience=3, n_test_segments=2, seed=0)
+CFG = p208.TrainCfg(epochs=3, lr_head=3e-3, lr_enc=1e-3, patience=3, n_test_segments=2, seed=0, warmup_epochs=1, accum=2)
 
 
 def run_A(P, G=0, f=0):
@@ -111,6 +114,42 @@ def test_all():
                         lambda: tt["TinyEncoder"](16), 16, CFG, "cpu", log=lambda *_: None)
     assert len(pb) == int(teb[0][2].sum())
     print(f"  5 ✓ 方式 B（患者内）：{len(pb)} 个预测")
+
+    from scipy.stats import spearmanr
+    tr, va, te = p208.plans_cross_patient(P, groups, 0, 0, 0.2, 0)
+    ys = p208.target_stats(P, tr)
+    cz = p208.TrainCfg(epochs=15, lr_head=3e-3, patience=5, n_test_segments=1, seed=0, warmup_epochs=0, accum=2)
+    pz = p208.run_model(P, p208.make_items(P, tr, ys), p208.make_items(P, va, ys), p208.make_items(P, te, ys),
+                        lambda: tt["ZeroEncoder"](16), 16, cz, "cpu", log=lambda *_: None)
+    k0 = sorted(k for k in pz if k[0] == 0)
+    d0 = P[0].units.dist_mm.to_numpy()[[k[1] for k in k0]]
+    rho = spearmanr([pz[k] for k in k0], -d0)[0]
+    assert rho > 0.9, f"zero 变体的预测没有跟随距离（ρ = {rho:.3f}）"
+    print(f"  6 ✓ zero 变体：预测与 −距离 的 Spearman {rho:.3f}")
+
+    import torch
+
+    class Rec(torch.nn.Module):                         # 记录每次前向时是否在求梯度
+        def __init__(self):
+            super().__init__()
+            self.e, self.grad = tt["TinyEncoder"](16), []
+
+        def forward(self, x):
+            self.grad.append(torch.is_grad_enabled())
+            return self.e(x)
+
+    items = lambda plan: p208.make_items(P, plan, ys)  # noqa: E731
+    enc0 = Rec()
+    w0 = {k: v.clone() for k, v in enc0.state_dict().items()}
+    cw = p208.TrainCfg(epochs=2, lr_head=3e-3, lr_enc=1e-2, patience=5, n_test_segments=1, seed=0, warmup_epochs=2, accum=2)
+    p208.run_model(P, items(tr), items(va), items(te), lambda: enc0, 16, cw, "cpu", log=lambda *_: None)
+    assert not any(enc0.grad), "预热期间编码器在求梯度"
+    assert all(torch.equal(w0[k], v) for k, v in enc0.state_dict().items()), "预热期间编码器参数变了"
+    enc1 = Rec()
+    cw2 = p208.TrainCfg(epochs=2, lr_head=3e-3, lr_enc=1e-2, patience=5, n_test_segments=1, seed=0, warmup_epochs=1, accum=2)
+    p208.run_model(P, items(tr), items(va), items(te), lambda: enc1, 16, cw2, "cpu", log=lambda *_: None)
+    assert any(enc1.grad), "预热之后编码器仍不求梯度"
+    print("  7 ✓ 预热期间编码器不求梯度、参数逐位不变；预热之后求梯度")
 
 
 if __name__ == "__main__":

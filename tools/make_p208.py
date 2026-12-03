@@ -54,7 +54,7 @@ def train_wf(name, procs, args, inner, note):
     t = rep(t, f"          PYTHONPATH=$PRJ_CODE timeout {inner}m $PY $PRJ_STEP $PRJ_ARGS\n          RC=$?\n",
             "          PIDS=\"\"\n" + loop +
             "          RC=0; for P in $PIDS; do wait $P || RC=$?; done\n"
-            "          grep -h \"SUMMARY\\|FAIL\" $PRJ_OUT/logs/${PRJ_RUN_ID}_*.log\n")
+            "          grep -h \"SUMMARY\\|FAIL\\|CHECK\" $PRJ_OUT/logs/${PRJ_RUN_ID}_*.log\n")
     hd = (f"# {name}：P208 训练（{note}）。由 tools/make_p208.py 生成，不要手改；docs/09（🔒 第 1–5 节）\n"
           f"# 4 张卡各一个进程：{procs}；每个进程的日志 out/logs/<编号>_<方式><i>.log；结果 out/runs/P208_<方式>_d5/j<i>of<n>/<时间>_<git7>/\n")
     bd = ("workflow:\n  name: " + name + "\n" + RES.format(storage="100Gi") + "  tasks:\n" + t + f"  timeout:\n    exec_timeout: {inner + 40}m\n")
@@ -62,7 +62,8 @@ def train_wf(name, procs, args, inner, note):
 
 
 # 闸门试跑（docs/09 第 6 节：实测耗时、看内层验证曲线，之后写死训练细节）：闸门 5 人，方式 A（每人一组 → 25 次训练）与方式 B 各两张卡
+# 12-03 gate-2 发现模型一侧连距离都学不到（距离与嵌入一起过 LayerNorm）→ 修正预测头、加预热与梯度累积、加 zero 对照后重跑（gate-3）
 train_wf("pvb-p208-gate", [("A", 0, 2), ("A", 1, 2), ("B", 0, 2), ("B", 1, 2)],
-         "--variants classical,mvpformer_s,mvpformer_s-rand --epochs 30 --patience 5", 90,
-         "闸门 5 人试跑；预计 ≤ 1.5 h、4 卡 ≈ ¥15")
+         "--variants classical,zero,mvpformer_s,mvpformer_s-rand --epochs 30 --patience 5 --warmup 3 --accum 8", 120,
+         "闸门 5 人试跑（12-03 修正预测头后重跑）；预计 ≈ 1.5 h、4 卡 ≈ ¥17")
 print("ok")

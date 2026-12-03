@@ -5,7 +5,8 @@
 观测段样本 = scripts/p208_prep.py 的 t2/d5/p208/<患者>/*_p208.npz。
   --mode A：跨患者（docs/09 第 2 节，主）：患者按固定种子分 --groups 组；每个“测试组 G × 测试折 f”训练一次
   --mode B：患者内：每个“患者 × 测试折 f”训练一次（只训练预测头 + 编码器最后 --last-k 层）
-  --variants：classical（同一预测头接 [B0, B1, B2]，C4 的主比较）、mvpformer_s、mvpformer_s-rand
+  --variants：classical（同一预测头接 [B0, B1, B2]，C4 的主比较）、mvpformer_s、mvpformer_s-rand、
+              zero（嵌入全 0、同一个模型头 → 只剩 B0；硬性冒烟检查，12-03 gate-2 之后加）
 一个进程一张卡；--job-index / --job-count 把全部训练任务分给几个云任务。只写预测，不算组水平（scripts/p208_summary.py）。
 输出：$PRJ_OUT/runs/P208_<A|B>_d5/<时间>_<git7>/preds_<job-index>.parquet（subject、unit、stim_pair、channel、fold、amp_log、
       variant、pred、job）、jobs.tsv（每次训练的用时、最好一轮的内层验证分数）、DONE
@@ -61,6 +62,8 @@ def enc_factory(variant: str, enc_cfg: dict, models_dir: str, dev: str, last_k: 
     tt = p208.build_torch()
     if variant == "tiny":                              # 只给本地冒烟用（tests / 模拟数据），不是 P208 的模型
         return (lambda: tt["TinyEncoder"](16)), 16
+    if variant == "zero":                              # 硬性冒烟检查：嵌入全 0、同一个头 → 应接近只用距离的 B0（docs/09 第 6 节）
+        return (lambda: tt["ZeroEncoder"](768)), 768
     base, rand = (variant[:-5], True) if variant.endswith("-rand") else (variant, False)
     if base != "mvpformer_s":
         raise KeyError(f"P208 现在只接了 mvpformer_s：{variant}")
@@ -101,6 +104,8 @@ def main():
     ap.add_argument("--lr-enc", type=float, default=1e-5)
     ap.add_argument("--last-k", type=int, default=0, help="只训练编码器最后 k 个 block（0 = 方式 A 全部训练、方式 B 默认 2）")
     ap.add_argument("--patience", type=int, default=5)
+    ap.add_argument("--warmup", type=int, default=3, help="先线性探测的轮数（编码器不求梯度）")
+    ap.add_argument("--accum", type=int, default=8, help="每几个刺激对更新一次")
     ap.add_argument("--val-frac", type=float, default=0.15)
     ap.add_argument("--max-jobs", type=int, default=0, help="调试：只跑前几个训练")
     ap.add_argument("--models-dir", default="")
@@ -132,7 +137,8 @@ def main():
     if a.max_jobs:
         jobs = jobs[: a.max_jobs]
     log(f"训练任务 {len(jobs)} 个（第 {a.job_index} / {a.job_count} 份）")
-    tc = p208.TrainCfg(epochs=a.epochs, lr_head=a.lr_head, lr_enc=a.lr_enc, train_encoder=True, patience=a.patience)
+    tc = p208.TrainCfg(epochs=a.epochs, lr_head=a.lr_head, lr_enc=a.lr_enc, train_encoder=True, patience=a.patience,
+                       warmup_epochs=a.warmup, accum=a.accum)
     rows, jrows = [], []
     for kind, x, f in jobs:
         if kind == "A":
@@ -164,6 +170,13 @@ def main():
                 log(f"FAIL {kind}{x}/f{f} {v}: {e!r}\n{traceback.format_exc()}")
         pd.DataFrame(rows).to_parquet(d / f"preds_{a.job_index}.parquet", index=False)      # 每做完一个训练就落盘（超时也有部分结果）
         pd.DataFrame(jrows).to_csv(d / f"jobs_{a.job_index}.tsv", sep="\t", index=False)
+    if rows:                                           # 本进程负责的患者上、各变体的题 B Spearman 中位（只作冒烟查看；正式汇总用 p208_summary.py）
+        from scipy.stats import spearmanr
+        df = pd.DataFrame(rows).dropna(subset=["pred"])
+        for v, g in df.groupby("variant"):
+            sc = [spearmanr(h.amp_log, h.pred)[0] for _, h in g.groupby("subject") if len(h) >= 5 and h.pred.std() > 0]
+            log(f"CHECK variant={v} subjects={len(sc)} median_spearman={np.nanmedian(sc) if sc else float('nan'):.3f} "
+                f"pred_sd={g.pred.std():.3f}")
     n_err = sum(1 for j in jrows if j["status"] != "ok")
     log(f"SUMMARY exp={exp} jobs={len(jobs)} trainings_ok={len(jrows) - n_err}/{len(jrows)} err={n_err} "
         f"minutes={(time.time() - t0) / 60:.1f}")

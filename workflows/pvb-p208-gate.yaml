@@ -1,4 +1,4 @@
-# pvb-p208-gate：P208 训练（闸门 5 人试跑；预计 ≤ 1.5 h、4 卡 ≈ ¥15）。由 tools/make_p208.py 生成，不要手改；docs/09（🔒 第 1–5 节）
+# pvb-p208-gate：P208 训练（闸门 5 人试跑（12-03 修正预测头后重跑）；预计 ≈ 1.5 h、4 卡 ≈ ¥17）。由 tools/make_p208.py 生成，不要手改；docs/09（🔒 第 1–5 节）
 # 4 张卡各一个进程：[('A', 0, 2), ('A', 1, 2), ('B', 0, 2), ('B', 1, 2)]；每个进程的日志 out/logs/<编号>_<方式><i>.log；结果 out/runs/P208_<方式>_d5/j<i>of<n>/<时间>_<git7>/
 workflow:
   name: pvb-p208-gate
@@ -16,7 +16,7 @@ workflow:
     args: ["/tmp/entry.sh"]
     environment:
       PRJ_STEP: scripts/p208_train.py
-      PRJ_ARGS: "--variants classical,mvpformer_s,mvpformer_s-rand --epochs 30 --patience 5"
+      PRJ_ARGS: "--variants classical,zero,mvpformer_s,mvpformer_s-rand --epochs 30 --patience 5 --warmup 3 --accum 8"
       HF_HUB_OFFLINE: "1"
       HF_HUB_DISABLE_TELEMETRY: "1"
       PIP_CONFIG_FILE: /dev/null
@@ -66,16 +66,16 @@ workflow:
         if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
           cd $PRJ_CODE
           PIDS=""
-          CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PRJ_CODE timeout 90m $PY $PRJ_STEP --mode A --job-index 0 --job-count 2 $PRJ_ARGS > $PRJ_OUT/logs/${PRJ_RUN_ID}_A0.log 2>&1 &
+          CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PRJ_CODE timeout 120m $PY $PRJ_STEP --mode A --job-index 0 --job-count 2 $PRJ_ARGS > $PRJ_OUT/logs/${PRJ_RUN_ID}_A0.log 2>&1 &
           PIDS="$PIDS $!"
-          CUDA_VISIBLE_DEVICES=1 PYTHONPATH=$PRJ_CODE timeout 90m $PY $PRJ_STEP --mode A --job-index 1 --job-count 2 $PRJ_ARGS > $PRJ_OUT/logs/${PRJ_RUN_ID}_A1.log 2>&1 &
+          CUDA_VISIBLE_DEVICES=1 PYTHONPATH=$PRJ_CODE timeout 120m $PY $PRJ_STEP --mode A --job-index 1 --job-count 2 $PRJ_ARGS > $PRJ_OUT/logs/${PRJ_RUN_ID}_A1.log 2>&1 &
           PIDS="$PIDS $!"
-          CUDA_VISIBLE_DEVICES=2 PYTHONPATH=$PRJ_CODE timeout 90m $PY $PRJ_STEP --mode B --job-index 0 --job-count 2 $PRJ_ARGS > $PRJ_OUT/logs/${PRJ_RUN_ID}_B0.log 2>&1 &
+          CUDA_VISIBLE_DEVICES=2 PYTHONPATH=$PRJ_CODE timeout 120m $PY $PRJ_STEP --mode B --job-index 0 --job-count 2 $PRJ_ARGS > $PRJ_OUT/logs/${PRJ_RUN_ID}_B0.log 2>&1 &
           PIDS="$PIDS $!"
-          CUDA_VISIBLE_DEVICES=3 PYTHONPATH=$PRJ_CODE timeout 90m $PY $PRJ_STEP --mode B --job-index 1 --job-count 2 $PRJ_ARGS > $PRJ_OUT/logs/${PRJ_RUN_ID}_B1.log 2>&1 &
+          CUDA_VISIBLE_DEVICES=3 PYTHONPATH=$PRJ_CODE timeout 120m $PY $PRJ_STEP --mode B --job-index 1 --job-count 2 $PRJ_ARGS > $PRJ_OUT/logs/${PRJ_RUN_ID}_B1.log 2>&1 &
           PIDS="$PIDS $!"
           RC=0; for P in $PIDS; do wait $P || RC=$?; done
-          grep -h "SUMMARY\|FAIL" $PRJ_OUT/logs/${PRJ_RUN_ID}_*.log
+          grep -h "SUMMARY\|FAIL\|CHECK" $PRJ_OUT/logs/${PRJ_RUN_ID}_*.log
         fi
         # 5. 收集
         cd $ROOT
@@ -99,4 +99,4 @@ workflow:
     outputs:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
   timeout:
-    exec_timeout: 130m
+    exec_timeout: 160m

@@ -71,4 +71,83 @@ train_wf("pvb-p208-gate", [("A", 0, 3), ("A", 1, 3), ("A", 2, 3), ("B", 0, 1)],
          "--variants classical,zero,mvpformer_s-frozen,mvpformer_s-rand-frozen,mvpformer_s,mvpformer_s-rand "
          "--epochs 30 --patience 5 --warmup 3 --accum 8 --train-segs 2 --test-segs 128", 150,
          "闸门 5 人试跑（12-03 加 frozen、测试 128 段）；预计 ≈ 1.5–2 h、4 卡 ≈ ¥20")
+# ---------------------------------------------------------------- 全量（docs/09 第 6 节 🔒 2026-12-03，方案 ②）
+# 便宜变体（classical、两个 frozen）3 个种子，zero 种子 0；微调变体（mvpformer_s、mvpformer_s-rand）种子 0。
+# 一个“单元” = 一个进程 = (方式, 变体, 种子, 第 i / n 份)；每张卡一个进程，可串几个单元；任务之间串联（同一时刻只拷一份输入）。
+COMMON = "--subjects all --epochs 30 --patience 5 --warmup 3 --accum 8 --train-segs 2 --test-segs 128"
+CHEAP = "classical,mvpformer_s-frozen,mvpformer_s-rand-frozen"
+
+
+def unit(mode, variants, seed, ji, jn, tag, minutes):
+    return (f"timeout {minutes}m $PY $PRJ_STEP --mode {mode} --variants {variants} --seed {seed} --job-index {ji} --job-count {jn} "
+            f"--tag {tag} $PRJ_ARGS > $PRJ_OUT/logs/${{PRJ_RUN_ID}}_{tag}.log 2>&1")
+
+
+def multi_task(task, gpus, prev):
+    """gpus = 每张卡的单元列表（依次执行）。单元自己带外层 timeout；任务的 inner 取各卡之和的最大值（只用于模板占位）。"""
+    inner = max(sum(int(u.split("timeout ")[1].split("m")[0]) for u in us) for us in gpus)
+    t = ns["chain_task"](task, "env2", "x", inner, prev)
+    t = rep(t, "      PRJ_STEP: scripts/p206_extract.py\n", "      PRJ_STEP: scripts/p208_train.py\n")
+    t = rep(t, '      PRJ_ARGS: "--models x --subjects all --workers 4 --gpus 4"', f'      PRJ_ARGS: "{COMMON}"')
+    t = rep(t, f"    - url: {B}/pvb/data/t2/d5/fm/   # 已有表征（跳过用）\n", "")
+    t = rep(t, "        mkdir -p $FM && cp -as {{input:4}}/. $FM/\n", "")
+    t = rep(t, "        mkdir -p $D5 && cp -as {{input:3}}/. $D5/ && DATA_OK=OK\n",
+            "        T2=$PRJ_DATA/t2/d5\n"
+            "        mkdir -p $T2/ccep_labels $T2/observation $T2/p208 && cp -as {{input:3}}/. $T2/ccep_labels/ && "
+            "cp -as {{input:4}}/. $T2/observation/ && cp -as {{input:5}}/. $T2/p208/ && DATA_OK=OK\n"
+            "        echo \"p208_in: $(ls $T2/p208 | wc -l) 名患者的观测段样本\"\n")
+    t = rep(t, f"    - url: {B}/pvb/data/raw/ds004080/   # 全部 74 人（≈ 269 GiB，内网）\n",
+            f"    - url: {B}/pvb/data/t2/d5/ccep_labels/   # P202 标签\n"
+            f"    - url: {B}/pvb/data/t2/d5/observation/   # P204 观测池（经典特征）与电极表\n"
+            f"    - url: {B}/pvb/data/t2/d5/p208/   # P208 观测段样本（pvb-p208-prep-1）\n")
+    loop = "".join(f"          ( export CUDA_VISIBLE_DEVICES={g} PYTHONPATH=$PRJ_CODE; " + "; ".join(us) + " ) &\n          PIDS=\"$PIDS $!\"\n"
+                   for g, us in enumerate(gpus) if us)
+    t = rep(t, f"          PYTHONPATH=$PRJ_CODE timeout {inner}m $PY $PRJ_STEP $PRJ_ARGS\n          RC=$?\n",
+            "          PIDS=\"\"\n" + loop +
+            "          RC=0; for P in $PIDS; do wait $P || RC=$?; done\n"
+            "          grep -h \"SUMMARY\\|FAIL\\|CHECK\" $PRJ_OUT/logs/${PRJ_RUN_ID}_*.log\n")
+    return t, inner
+
+
+def full_wf(name, tasks, note):
+    """tasks = [(任务名, gpus)]，依次串联。exec_timeout = Σ(各任务最长一张卡的单元 timeout 之和 + 20 min 拷入 / 回传)。"""
+    body_t, prev, total = "", "", 0
+    for task, gpus in tasks:
+        t, inner = multi_task(task, gpus, prev)
+        body_t += t; prev = task; total += inner + 20
+    lines = "\n".join(f"#   {task}：" + " | ".join(f"卡{g}: " + "，".join(u.split("--tag ")[1].split()[0] for u in us)
+                                                    for g, us in enumerate(gpus) if us) for task, gpus in tasks)
+    hd = (f"# {name}：P208 全量（{note}）。由 tools/make_p208.py 生成，不要手改；docs/09（🔒 第 1–6 节，2026-12-03）\n"
+          f"# 每个进程的日志 out/logs/<编号>_<任务>_<tag>.log；结果 out/runs/P208_<方式>_d5/<tag>/<时间>_<git7>/（每做完一个训练 × 变体就落盘）\n"
+          f"{lines}\n")
+    bd = ("workflow:\n  name: " + name + "\n" + RES.format(storage="100Gi") + "  tasks:\n" + body_t + f"  timeout:\n    exec_timeout: {total}m\n")
+    (WF / f"{name}.yaml").write_text(hd + bd, encoding="utf-8", newline="\n")
+
+
+# ① 便宜变体：一个任务、4 张卡（预计 ≈ 1.5–2 h、≈ ¥20）
+full_wf("pvb-p208-full-cheap", [("cheap", [
+    [unit("A", "zero", 0, 0, 1, "A_zero_s0", 150)],
+    [unit("A", CHEAP, 0, 0, 1, "A_cheap_s0", 70), unit("B", CHEAP, 0, 0, 1, "B_cheap_s0", 45), unit("B", "zero", 0, 0, 1, "B_zero_s0", 45)],
+    [unit("A", CHEAP, 1, 0, 1, "A_cheap_s1", 70), unit("B", CHEAP, 1, 0, 1, "B_cheap_s1", 45)],
+    [unit("A", CHEAP, 2, 0, 1, "A_cheap_s2", 70), unit("B", CHEAP, 2, 0, 1, "B_cheap_s2", 45)],
+])], "便宜变体：classical、两个 frozen × 种子 0 / 1 / 2，zero × 种子 0；方式 A、B")
+
+# ② 微调变体（种子 0）：方式 A 每个 (训练 i / 25, 变体) 一个单元（预计 ≈ 40–45 min，timeout 100 min）；
+#    方式 B 按患者分 4 片 × 变体（预计 ≈ 75 min，timeout 110 min）。两条串联工作流并行（共 8 卡）
+def a_units(v, idx):
+    tag = "A_" + ("rand" if v.endswith("-rand") else "pre")
+    return [unit("A", v, 0, i, 25, f"{tag}_j{i}", 100) for i in idx]
+
+
+def b_units(v):
+    tag = "B_" + ("rand" if v.endswith("-rand") else "pre")
+    return [[unit("B", v, 0, k, 4, f"{tag}_k{k}", 110)] for k in range(4)]
+
+
+S, R = "mvpformer_s", "mvpformer_s-rand"
+ft1 = [(f"a{t}", [[u] for u in a_units(S, range(4 * t, 4 * t + 4))]) for t in range(6)] + [("b", b_units(S))]
+ft2 = [(f"a{t}", [[u] for u in a_units(R, range(4 * t, 4 * t + 4))]) for t in range(6)] + \
+      [("a6", [a_units(S, [24]), a_units(R, [24])])] + [("b", b_units(R))]
+full_wf("pvb-p208-full-ft1", ft1, "微调 mvpformer_s（预训练）× 种子 0：方式 A 训练 0–23（6 个任务）+ 方式 B 4 片")
+full_wf("pvb-p208-full-ft2", ft2, "微调 mvpformer_s-rand × 种子 0：方式 A 训练 0–23（6 个任务）+ 两个变体的训练 24 + 方式 B 4 片")
 print("ok")

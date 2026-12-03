@@ -109,6 +109,8 @@ def main():
     ap.add_argument("--accum", type=int, default=8, help="每几个刺激对更新一次")
     ap.add_argument("--train-segs", type=int, default=2, help="训练时每个刺激对取几个段、预测取平均")
     ap.add_argument("--test-segs", type=int, default=8, help="微调变体测试时每个单位最多用几个可用段（很大 = 全部）")
+    ap.add_argument("--seed", type=int, default=0, help="训练种子（模型初始化、段的抽取、小批量顺序）；内层验证的划分固定为种子 0")
+    ap.add_argument("--tag", default="", help="运行目录再加一层子目录（全量时每个进程一个，避免同一分钟启动的进程撞名）")
     ap.add_argument("--val-frac", type=float, default=0.15)
     ap.add_argument("--max-jobs", type=int, default=0, help="调试：只跑前几个训练")
     ap.add_argument("--models-dir", default="")
@@ -123,8 +125,12 @@ def main():
         subs = [s for s in a.subjects.split(",") if s] or cfg["subjects_gate"]
     last_k = a.last_k or (2 if a.mode == "B" else 0)
     exp = f"P208_{a.mode}_d5"
-    # 一个云任务里几个进程同时启动（每卡一个）：运行目录精确到分钟会撞名 → 按任务编号分子目录
-    d = runs.new_run_dir(Path(os.environ["PRJ_OUT"]), exp + (f"/j{a.job_index}of{a.job_count}" if a.job_count > 1 else ""))
+    n_subs_all = len(subs)
+    if a.mode == "B" and a.job_count > 1:              # 患者内：按患者分片（每个进程只读自己的患者），该片的全部 (患者, 折) 都做
+        subs = subs[a.job_index::a.job_count]
+    # 一个云任务里几个进程同时启动（每卡一个）：运行目录精确到分钟会撞名 → 按任务编号 / tag 分子目录
+    sub_dir = a.tag or (f"j{a.job_index}of{a.job_count}" if a.job_count > 1 else "")
+    d = runs.new_run_dir(Path(os.environ["PRJ_OUT"]), exp + (f"/{sub_dir}" if sub_dir else ""))
     runs.write_snapshot(d, {**cfg, "_args": vars(a), "_subjects": subs, "_last_k": last_k})
     log = runs.Log(d)
     try:
@@ -134,14 +140,18 @@ def main():
         dev = "cpu"
     t0 = time.time()
     P = load_patients(subs, cfg, data, log)
-    log(f"{exp}: {len(P)} / {len(subs)} 名患者读入（{time.time() - t0:.0f} s）；设备 {dev}；变体 {a.variants}；last_k {last_k}")
+    log(f"{exp}: {len(P)} / {len(subs)} 名患者读入（全部 {n_subs_all}，{time.time() - t0:.0f} s）；设备 {dev}；变体 {a.variants}；"
+        f"last_k {last_k}；种子 {a.seed}；tag {a.tag or '-'}")
     groups = p208.patient_groups([p.sub for p in P], min(a.groups, len(P)), 0)
-    jobs = all_jobs(P, a.mode, min(a.groups, len(P)))[a.job_index::a.job_count]
+    jobs = all_jobs(P, a.mode, min(a.groups, len(P)))
+    if a.mode == "A":                                  # 方式 B 已按患者分片
+        jobs = jobs[a.job_index::a.job_count]
     if a.max_jobs:
         jobs = jobs[: a.max_jobs]
     log(f"训练任务 {len(jobs)} 个（第 {a.job_index} / {a.job_count} 份）")
     tc = p208.TrainCfg(epochs=a.epochs, lr_head=a.lr_head, lr_enc=a.lr_enc, train_encoder=True, patience=a.patience,
-                       warmup_epochs=a.warmup, accum=a.accum, n_train_segments=a.train_segs, n_test_segments=a.test_segs)
+                       warmup_epochs=a.warmup, accum=a.accum, n_train_segments=a.train_segs, n_test_segments=a.test_segs,
+                       seed=a.seed)
     rows, jrows = [], []
     frozen_cache: dict = {}                            # {变体: {患者下标: 按折累加的嵌入}}，同一进程内各训练任务共用
     for kind, x, f in jobs:
@@ -169,14 +179,17 @@ def main():
                     u = P[pi].units
                     rows.append(dict(subject=P[pi].sub, unit=int(r), stim_pair=u.stim_pair.iat[r], channel=u.channel.iat[r],
                                      fold=int(u.fold.iat[r]), amp_log=float(u.amp_log.iat[r]), variant=v, pred=val,
-                                     job=f"{kind}{x}_f{f}"))
-                jrows.append(dict(job=f"{kind}{x}_f{f}", variant=v, n_pred=len(pred), seconds=round(time.time() - t1, 1), status="ok"))
+                                     job=f"{kind}{x}_f{f}", seed=a.seed))
+                jrows.append(dict(job=f"{kind}{x}_f{f}", variant=v, seed=a.seed, n_pred=len(pred),
+                                  seconds=round(time.time() - t1, 1), status="ok"))
                 log(f"OK  {kind}{x}/f{f}  {v}  预测 {len(pred)}  {time.time() - t1:.0f} s")
             except Exception as e:  # noqa: BLE001
-                jrows.append(dict(job=f"{kind}{x}_f{f}", variant=v, status="error", error=repr(e)[:300]))
+                jrows.append(dict(job=f"{kind}{x}_f{f}", variant=v, seed=a.seed, status="error", error=repr(e)[:300]))
                 log(f"FAIL {kind}{x}/f{f} {v}: {e!r}\n{traceback.format_exc()}")
-        pd.DataFrame(rows).to_parquet(d / f"preds_{a.job_index}.parquet", index=False)      # 每做完一个训练就落盘（超时也有部分结果）
-        pd.DataFrame(jrows).to_csv(d / f"jobs_{a.job_index}.tsv", sep="\t", index=False)
+            # 每做完一个（训练任务 × 变体）就落盘：外层 timeout 杀掉进程时，已完成的部分照样回传
+            if rows:
+                pd.DataFrame(rows).to_parquet(d / f"preds_{a.job_index}.parquet", index=False)
+            pd.DataFrame(jrows).to_csv(d / f"jobs_{a.job_index}.tsv", sep="\t", index=False)
     if rows:                                           # 本进程负责的患者上、各变体的题 B Spearman 中位（只作冒烟查看；正式汇总用 p208_summary.py）
         from scipy.stats import spearmanr
         df = pd.DataFrame(rows).dropna(subset=["pred"])

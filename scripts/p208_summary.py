@@ -39,9 +39,17 @@ def main():
     for r in [x for x in a.runs.split(",") if x]:
         rd = Path(r) if Path(r).is_absolute() else out.parent / r
         mode = "A" if "P208_A_" in str(rd) else "B"
-        for f in sorted(glob.glob(str(rd / "preds_*.parquet"))):
+        for f in sorted(glob.glob(str(rd / "**" / "preds_*.parquet"), recursive=True)):   # 全量时每个进程一个 tag 子目录
             parts.append(pd.read_parquet(f).assign(mode=mode))
-    P = pd.concat(parts, ignore_index=True).drop_duplicates(["mode", "variant", "subject", "unit"])
+    P = pd.concat(parts, ignore_index=True)
+    if "seed" not in P:
+        P["seed"] = 0
+    # 同一 (方式, 变体, 种子, 单位) 只留一份；再对种子取平均（docs/09 第 6 节：便宜变体 3 个种子，微调 1 个）
+    P = P.drop_duplicates(["mode", "variant", "seed", "subject", "unit"])
+    nseed = P.groupby(["mode", "variant"]).seed.nunique()
+    P = P.groupby(["mode", "variant", "subject", "unit"], as_index=False).agg(
+        pred=("pred", "mean"), amp_log=("amp_log", "first"), stim_pair=("stim_pair", "first"), channel=("channel", "first"))
+    print("各变体的种子数：", nseed.to_dict())
     rows = []
     for (mode, v, s), g in P.groupby(["mode", "variant", "subject"]):
         g = g[np.isfinite(g.pred)]
@@ -62,12 +70,21 @@ def main():
             x = Sm[Sm.variant == v].set_index("subject")
             for k in (MAIN, SECOND):
                 j = x.index.intersection(cl.index)
-                G.append(dict(mode=mode, variant=v, compare="微调 − 同一头接经典", metric=k, family=True,
+                # 判据族（第 5 节锁定）= 微调模型；zero、frozen 是 gate-3 / gate-4 后加的对照，只作另报
+                G.append(dict(mode=mode, variant=v, compare="模型 − 同一头接经典", metric=k,
+                              family=(v != "zero" and not v.endswith("-frozen")),
                               **group.summarize((x.loc[j, k] - cl.loc[j, k]).to_numpy(float), "two-sided")))
                 if ("B3", k) in ref:
                     j2 = x.index.intersection(ref.index)
-                    G.append(dict(mode=mode, variant=v, compare="微调 − B3（线性头）", metric=k, family=False,
+                    G.append(dict(mode=mode, variant=v, compare="模型 − B3（线性头）", metric=k, family=False,
                                   **group.summarize((x.loc[j2, k] - ref.loc[j2, ("B3", k)]).to_numpy(float), "two-sided")))
+        for a_, b_, lab in [(f"{m}-frozen", "zero", "frozen − zero（冻结表征在距离之外）") for m in ("mvpformer_s", "mvpformer_s-rand")] + \
+                           [(m, f"{m}-frozen", "微调 − frozen（微调在冻结表征之上）") for m in ("mvpformer_s", "mvpformer_s-rand")]:
+            xa, xb = Sm[Sm.variant == a_].set_index("subject"), Sm[Sm.variant == b_].set_index("subject")
+            j = xa.index.intersection(xb.index)
+            if len(j):
+                G.append(dict(mode=mode, variant=a_, compare=lab, metric=MAIN, family=False,
+                              **group.summarize((xa.loc[j, MAIN] - xb.loc[j, MAIN]).to_numpy(float), "two-sided")))
         if ("B3", MAIN) in ref:
             j3 = cl.index.intersection(ref.index)
             G.append(dict(mode=mode, variant="classical", compare="同一头接经典 − B3（线性头）", metric=MAIN, family=False,

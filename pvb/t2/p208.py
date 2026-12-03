@@ -23,6 +23,9 @@
   ①LayerNorm 只作用于嵌入部分，B0 用训练单位的均值 / 标准差标准化后拼在 LayerNorm 之后（ModelHead）；
   ②先线性探测再微调：前 warmup_epochs 轮编码器不求梯度、只训练预测头；③每 accum 个刺激对累积一次梯度；
   ④对照变体 zero（编码器输出全 0，同一个头）= 硬性冒烟检查：它应接近只用距离的 B0。
+  2026-12-03 gate-3 后的第二次修正：zero 通过了（0.33 / 0.31），但加了嵌入反而更差（0.10 / 0.12）→ 两侧都改用
+  TwoBranchHead：pred = f(B0) + g([LN(x), B0])，g 的最后一层初始化为 0（开始时两侧 = zero，x 只在能降损失时被用上）；
+  训练时每个刺激对也取 n_train_segments（2）个段、预测取平均（与验证 / 测试的读法一致，降低嵌入噪声）。
 """
 from __future__ import annotations
 
@@ -178,17 +181,21 @@ def build_torch():
         def forward(self, z):
             return self.net(z).squeeze(-1)
 
-    class ModelHead(nn.Module):
-        """模型一侧的预测头：与 PairHead 同一个两层 MLP；LayerNorm 只作用于嵌入部分 z（4D 维），
-        B0（3 维，已按训练单位标准化）拼在 LayerNorm 之后，不被高维嵌入淹没。"""
+    class TwoBranchHead(nn.Module):
+        """两侧共用的预测头（12-03 gate-3 之后；docs/09 第 6 节）：pred = f(B0) + g([LN(x), B0])。
+        f、g 都是与 PairHead 同样的两层 MLP（256、GELU、dropout 0.1）；**g 的最后一层初始化为 0** → 训练开始时两侧都等于
+        只用距离的 zero，x 只在能降低损失时才被用上（gate-3：3 072 维嵌入直接拼进去时，头连 B0 都学不好）。
+        模型一侧 x = 嵌入 [E_r, s, E_r ⊙ s, |E_r − s|]；经典一侧 x = [B1, B2]。B0 已按训练单位标准化。"""
 
-        def __init__(self, d_emb, d_side=3, hidden=256, dropout=0.1):
+        def __init__(self, d_x, d_side=3, hidden=256, dropout=0.1):
             super().__init__()
-            self.norm = nn.LayerNorm(d_emb)
-            self.net = nn.Sequential(nn.Linear(d_emb + d_side, hidden), nn.GELU(), nn.Dropout(dropout), nn.Linear(hidden, 1))
+            self.f = nn.Sequential(nn.Linear(d_side, hidden), nn.GELU(), nn.Dropout(dropout), nn.Linear(hidden, 1))
+            self.norm = nn.LayerNorm(d_x)
+            self.g = nn.Sequential(nn.Linear(d_x + d_side, hidden), nn.GELU(), nn.Dropout(dropout), nn.Linear(hidden, 1))
+            nn.init.zeros_(self.g[-1].weight); nn.init.zeros_(self.g[-1].bias)
 
-        def forward(self, z, side):
-            return self.net(torch.cat([self.norm(z), side], dim=1)).squeeze(-1)
+        def forward(self, x, side):
+            return (self.f(side) + self.g(torch.cat([self.norm(x), side], dim=1))).squeeze(-1)
 
     class ZeroEncoder(nn.Module):
         """对照变体 zero：每个通道输出 D 维全 0（没有可训练参数）→ 模型一侧只剩 B0。硬性冒烟检查用。"""
@@ -222,7 +229,7 @@ def build_torch():
         def forward(self, x):
             return self.m(x[None], return_features=True)["tokens"][0].mean(dim=1)
 
-    return dict(torch=torch, nn=nn, PairHead=PairHead, ModelHead=ModelHead, ZeroEncoder=ZeroEncoder,
+    return dict(torch=torch, nn=nn, PairHead=PairHead, TwoBranchHead=TwoBranchHead, ZeroEncoder=ZeroEncoder,
                 TinyEncoder=TinyEncoder, MVPFormerSeg=MVPFormerSeg)
 
 
@@ -258,6 +265,15 @@ def choose_segment(p: Patient, allowed: np.ndarray, e1: int, e2: int, rng: np.ra
     return int(cand[rng.integers(len(cand))]) if rng is not None else cand
 
 
+def choose_segments(p: Patient, allowed: np.ndarray, e1: int, e2: int, rng: np.random.Generator, k: int) -> list[int]:
+    """训练用：从同一候选集（同 choose_segment）里不放回随机取 k 个段（不够就全取）。"""
+    if len(allowed) == 0:
+        return []
+    ok = allowed[p.seg_valid[allowed, e1] & p.seg_valid[allowed, e2]]
+    cand = ok if len(ok) else allowed
+    return [int(s) for s in rng.choice(cand, min(k, len(cand)), replace=False)]
+
+
 def encode_segment(enc, p: Patient, s: int, dev):
     """一个段 → (n_ch, D) 张量（不可用通道填 0）与有效掩码 (n_ch,) bool。
     不能用 NaN 占位：被屏蔽的行不进损失，但反向传播时 NaN × 0 = NaN 仍会污染梯度（模拟测试发现）。"""
@@ -282,6 +298,7 @@ class TrainCfg:
     seed: int = 0
     warmup_epochs: int = 3                 # 先线性探测：前几轮编码器不求梯度、只训练预测头
     accum: int = 8                         # 每 accum 个刺激对（Item）更新一次
+    n_train_segments: int = 2              # 训练时每个刺激对随机取几个段、预测取平均（验证 2、测试 n_test_segments）
 
 
 def _val_score(pred: dict, items: list[Item], P: list[Patient]) -> float:
@@ -307,7 +324,7 @@ def run_model(P: list[Patient], train: list[Item], val: list[Item], test: list[I
     T.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
     enc = enc_factory().to(dev)
-    head = tt["ModelHead"](4 * D, 3).to(dev)
+    head = tt["TwoBranchHead"](4 * D, 3).to(dev)
     from pvb.t2.baselines import b0 as _b0
     b0_mu, b0_sd = b0_stats(P, train)
 
@@ -366,18 +383,24 @@ def run_model(P: list[Patient], train: list[Item], val: list[Item], test: list[I
             e1, e2 = (p.ci.get(e) for e in pair_electrodes(it.pair))
             if e1 is None or e2 is None:
                 continue
-            s = choose_segment(p, p.allowed_segments(it.excl), e1, e2, rng)
-            if s is None:
+            segs = choose_segments(p, p.allowed_segments(it.excl), e1, e2, rng, cfg.n_train_segments)
+            if not segs:
                 continue
             rr = np.array([p.ci[c] for c in p.units.channel.to_numpy()[it.rows]])
-            with T.set_grad_enabled(train_enc and not warm):
-                E, vmask = encode_segment(enc, p, s, dev)
-            z = pair_features(E, T.from_numpy(rr).to(dev), e1, e2)
-            ok = T.from_numpy(unit_ok(vmask, rr, e1, e2)).to(dev)
+            rr_t = T.from_numpy(rr).to(dev)
+            sd_ = side(p, it.rows)
+            acc = T.zeros(len(rr), device=dev); cnt = T.zeros(len(rr), device=dev)
+            for s in segs:                             # 与测试同一读法：各段的预测取平均
+                with T.set_grad_enabled(train_enc and not warm):
+                    E, vmask = encode_segment(enc, p, s, dev)
+                z = pair_features(E, rr_t, e1, e2)
+                okm = T.from_numpy(unit_ok(vmask, rr, e1, e2)).to(dev)
+                acc = acc + T.where(okm, head(z, sd_), T.zeros_like(acc)); cnt = cnt + okm.float()
+            ok = cnt > 0
             if not ok.any():
                 continue
             y = T.from_numpy(it.y).to(dev)
-            loss = ((head(z[ok], side(p, it.rows)[ok]) - y[ok]) ** 2).mean()
+            loss = (((acc / cnt.clamp(min=1)) - y)[ok] ** 2).mean()
             (loss / accum).backward()                  # 每个刺激对同权；累积 accum 个再更新
             k_acc += 1
             if k_acc == accum:
@@ -438,7 +461,10 @@ def run_classical(P: list[Patient], train_plan, val_plan, test_plan, cfg: TrainC
     mu, sd = Xtr.mean(axis=0), Xtr.std(axis=0); sd[sd == 0] = 1
     to = lambda X: T.from_numpy(((X - mu) / sd).astype(np.float32)).to(dev)  # noqa: E731
     Xtr_t, Xva_t, Xte_t, ytr_t = to(Xtr), to(Xva), to(Xte), T.from_numpy(ytr).to(dev)
-    head = tt["PairHead"](Xtr.shape[1]).to(dev)
+    # 同一个两支头（TwoBranchHead）：前 3 列 = B0（baselines.b0 的 [d, log d, 1/d]）走 side，其余 [B1, B2] 走 x
+    nb0 = 3
+    head = tt["TwoBranchHead"](Xtr.shape[1] - nb0, nb0).to(dev)
+    H = lambda X: head(X[:, nb0:], X[:, :nb0])  # noqa: E731
     opt = T.optim.AdamW(head.parameters(), lr=cfg.lr_head, weight_decay=cfg.weight_decay)
     best, state, bad = -np.inf, None, 0
     from scipy.stats import spearmanr
@@ -446,11 +472,11 @@ def run_classical(P: list[Patient], train_plan, val_plan, test_plan, cfg: TrainC
     for ep in range(cfg.epochs * 4):                    # 表格数据一轮很快，轮数放宽，同样早停
         head.train()
         for b in np.array_split(rng.permutation(len(ytr)), max(1, len(ytr) // 256)):
-            loss = ((head(Xtr_t[b]) - ytr_t[b]) ** 2).mean()
+            loss = ((H(Xtr_t[b]) - ytr_t[b]) ** 2).mean()
             opt.zero_grad(); loss.backward(); opt.step()
         head.eval()
         with T.no_grad():
-            pv = head(Xva_t).cpu().numpy() if len(yva) else np.zeros(0)
+            pv = H(Xva_t).cpu().numpy() if len(yva) else np.zeros(0)
         sc = [spearmanr(yva[va_pi == i], pv[va_pi == i])[0] for i in np.unique(va_pi) if (va_pi == i).sum() >= 5]
         vs = float(np.nanmean(sc)) if sc else -np.inf
         if vs > best + 1e-6:
@@ -463,7 +489,7 @@ def run_classical(P: list[Patient], train_plan, val_plan, test_plan, cfg: TrainC
         head.load_state_dict(state)
     head.eval()
     with T.no_grad():
-        pt = head(Xte_t).cpu().numpy() if len(kte) else np.zeros(0)
+        pt = H(Xte_t).cpu().numpy() if len(kte) else np.zeros(0)
     return {k: float(v) for k, v in zip(kte, pt)}
 
 

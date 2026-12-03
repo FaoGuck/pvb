@@ -10,6 +10,7 @@ log 幅度 = −距离 / 30 + 0.8 ×（记录电极与刺激电极同组）+ 噪
   6. （12-03 gate-2 后）zero 变体（嵌入全 0）：预测几乎只由距离决定（与 −距离 的 Spearman > 0.9）——
      原来距离与 4D 维嵌入一起过 LayerNorm 时，模型一侧连距离都学不到
   7. 预热（先线性探测）的几轮里编码器参数不变；预热之后才变
+  8. （gate-3 后）TwoBranchHead 初始化时与 x 无关（g 的最后一层为 0）：x 换成随机数，输出逐位不变；B0 变了输出才变
 """
 from __future__ import annotations
 
@@ -150,6 +151,14 @@ def test_all():
     p208.run_model(P, items(tr), items(va), items(te), lambda: enc1, 16, cw2, "cpu", log=lambda *_: None)
     assert any(enc1.grad), "预热之后编码器仍不求梯度"
     print("  7 ✓ 预热期间编码器不求梯度、参数逐位不变；预热之后求梯度")
+
+    torch.manual_seed(0)
+    h = tt["TwoBranchHead"](64, 3).eval()
+    side = torch.randn(20, 3)
+    o1, o2 = h(torch.randn(20, 64), side), h(torch.randn(20, 64) * 100, side)
+    o3 = h(torch.randn(20, 64), torch.randn(20, 3))
+    assert torch.equal(o1, o2) and not torch.equal(o1, o3), "初始化时输出不应依赖 x、应依赖 B0"
+    print("  8 ✓ TwoBranchHead 初始化时只依赖 B0（x 换成随机数输出逐位不变）")
 
 
 if __name__ == "__main__":

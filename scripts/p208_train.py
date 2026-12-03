@@ -106,6 +106,7 @@ def main():
     ap.add_argument("--patience", type=int, default=5)
     ap.add_argument("--warmup", type=int, default=3, help="先线性探测的轮数（编码器不求梯度）")
     ap.add_argument("--accum", type=int, default=8, help="每几个刺激对更新一次")
+    ap.add_argument("--train-segs", type=int, default=2, help="训练时每个刺激对取几个段、预测取平均")
     ap.add_argument("--val-frac", type=float, default=0.15)
     ap.add_argument("--max-jobs", type=int, default=0, help="调试：只跑前几个训练")
     ap.add_argument("--models-dir", default="")
@@ -138,7 +139,7 @@ def main():
         jobs = jobs[: a.max_jobs]
     log(f"训练任务 {len(jobs)} 个（第 {a.job_index} / {a.job_count} 份）")
     tc = p208.TrainCfg(epochs=a.epochs, lr_head=a.lr_head, lr_enc=a.lr_enc, train_encoder=True, patience=a.patience,
-                       warmup_epochs=a.warmup, accum=a.accum)
+                       warmup_epochs=a.warmup, accum=a.accum, n_train_segments=a.train_segs)
     rows, jrows = [], []
     for kind, x, f in jobs:
         if kind == "A":

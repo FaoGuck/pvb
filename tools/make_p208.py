@@ -63,7 +63,9 @@ def train_wf(name, procs, args, inner, note):
 
 # 闸门试跑（docs/09 第 6 节：实测耗时、看内层验证曲线，之后写死训练细节）：闸门 5 人，方式 A（每人一组 → 25 次训练）与方式 B 各两张卡
 # 12-03 gate-2 发现模型一侧连距离都学不到（距离与嵌入一起过 LayerNorm）→ 修正预测头、加预热与梯度累积、加 zero 对照后重跑（gate-3）
-train_wf("pvb-p208-gate", [("A", 0, 2), ("A", 1, 2), ("B", 0, 2), ("B", 1, 2)],
-         "--variants classical,zero,mvpformer_s,mvpformer_s-rand --epochs 30 --patience 5 --warmup 3 --accum 8", 120,
-         "闸门 5 人试跑（12-03 修正预测头后重跑）；预计 ≈ 1.5 h、4 卡 ≈ ¥17")
+# 12-03 gate-3：zero 通过，但加了嵌入反而更差 → 两侧改用 TwoBranchHead（g 初始化为 0）、训练取 2 段平均（编码器计算 ≈ 翻倍）
+#   → 方式 A 分 3 张卡、方式 B（快）1 张卡（gate-4）
+train_wf("pvb-p208-gate", [("A", 0, 3), ("A", 1, 3), ("A", 2, 3), ("B", 0, 1)],
+         "--variants classical,zero,mvpformer_s,mvpformer_s-rand --epochs 30 --patience 5 --warmup 3 --accum 8 --train-segs 2", 150,
+         "闸门 5 人试跑（12-03 第二次修正预测头后重跑）；预计 ≈ 1.5 h、4 卡 ≈ ¥17")
 print("ok")

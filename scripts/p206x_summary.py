@@ -51,8 +51,8 @@ def main():
     parts, used = [], []
     for d in sorted((out / "runs").glob("P206x_R*")):
         rd = latest(d)
-        if rd is None or not (rd / "group.tsv").exists():
-            continue
+        if rd is None or not (rd / "group.tsv").exists() or (rd / "group.tsv").stat().st_size == 0:
+            print(f"跳过 {d.name}：没有完整的 group.tsv（拉取不完整？）"); continue
         g = pd.read_csv(rd / "group.tsv", sep="\t")
         g.insert(0, "check", d.name.removeprefix("P206x_"))
         parts.append(g); used.append(f"{d.name}/{rd.name}")
@@ -69,7 +69,7 @@ def main():
     for k, lab in ((MAIN, "题 B 主指标"), (SECOND, "逐刺激对内")):
         for comp in COMPS:
             T = pd.concat([ref.assign(q_all=np.nan), A], ignore_index=True)
-            T = T[(T.metric == k) & (T.compare == comp)]
+            T = T[(T["metric"] == k) & (T["compare"] == comp)]   # 不能写 T.compare：与 DataFrame.compare 方法同名
             if T.empty:
                 continue
             T["cell"] = [f"{m:+.3f}" + ("" if np.isnan(q) else f"（{q:.3g}）") for m, q in zip(T["median"], T["q_all"])]

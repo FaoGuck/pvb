@@ -150,4 +150,11 @@ ft2 = [(f"a{t}", [[u] for u in a_units(R, range(4 * t, 4 * t + 4))]) for t in ra
       [("a6", [a_units(S, [24]), a_units(R, [24])])] + [("b", b_units(R))]
 full_wf("pvb-p208-full-ft1", ft1, "微调 mvpformer_s（预训练）× 种子 0：方式 A 训练 0–23（6 个任务）+ 方式 B 4 片")
 full_wf("pvb-p208-full-ft2", ft2, "微调 mvpformer_s-rand × 种子 0：方式 A 训练 0–23（6 个任务）+ 两个变体的训练 24 + 方式 B 4 片")
+
+# ③ 补跑（12-04）：pvb-p208-full-ft2-1 里 A_rand_j3、A_rand_j19 两个单元在 100 min 时被 timeout 杀掉（rc=124，停在第 4 / 5 折）；
+#    P208 代码自 f658835 起未改，补跑结果与其余单元合并。限时放宽到 200 min
+full_wf("pvb-p208-full-redo1", [("redo", [
+    [unit("A", R, 0, 3, 25, "A_rand_j3", 200)],
+    [unit("A", R, 0, 19, 25, "A_rand_j19", 200)],
+])], "补跑 ft2 的两个超时单元：mvpformer_s-rand × 种子 0，方式 A 训练 3、19")
 print("ok")

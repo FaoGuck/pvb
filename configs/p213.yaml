@@ -1,0 +1,44 @@
+# P213 模拟正对照（docs/13 🔒 2026-12-05）。由 scripts/p213_calibrate.py 校准“network”一节，校准完冻结（第 1.3 节）。
+# 校准状态：候选（12-05 坐标搜索 out/runs/P213_calibrate/20261205-1815_nogit 中 8 人全部在容差内、loss 最小的一组 r1 s_scale×1.33）；20 人复核见 05 交接
+dataset_config: configs/datasets/p_d5_ds004080.yaml
+
+subjects:                      # 第 1.1 节：按被试编号顺序，UMCU06 起（跳过闸门 5 人）前 20 名可评估患者
+  first: sub-ccepAgeUMCU06
+  n: 20
+  exclude: [sub-ccepAgeUMCU73]  # 不可评估（82 个刺激对连成 1 组，00 第 14 节）
+
+network:
+  tau_ms: [10, 20]             # 节点时间常数
+  lam_mm: 10.0                 # 距离核长度
+  kappa_d: 20.0                # 距离核强度（1/s）
+  rho: 0.0375                    # 点对连接密度
+  link_sd: 1.0                 # 点对连接权重的对数正态 sd
+  s_scale: 2.6534                # 点对连接强度（1/s）
+  radius_frac: 0.8             # (W_d + W_s + H) 谱半径上限 = radius_frac × min(1/τ)
+  theta_sd: 5.0                # 门控阈值 = 5 × 节点自发 sd（第 1.2 节）
+  sigma: 1.0                   # 过程噪声（状态单位）
+  spont_uv: 60.0               # 测得自发 sd 的中位（µV）
+  U_sd: 150.0                   # 脉冲幅度（× 节点自发 sd 的中位）
+  stim_sd: 0.1875                 # 刺激侧效能 s_p 的对数正态 sd
+  recv_sd: 0.3                 # 记录侧增益 b_r 的对数正态 sd
+  eta: 0.0281                     # 每次刺激的效能抖动（对数正态 sd）
+  sigma_m: 10.0                # 测量噪声（µV）—— 主网格里由条件覆盖
+  lam_v_mm: 5.0                # 敏感性 S2 容积传导的核长度
+
+calibration:                   # 第 1.3 节：只校准与观测无关的量（h = 0.5、观测量 real、σ_m 中档）
+  h: 0.5
+  targets:                     # 真实值与容差
+    B0: [0.344, 0.05]
+    ceiling: [0.818, 0.05]
+    share_interaction: [0.65, 0.85]
+    share_recv: [0.08, 0.25]
+    share_pair_max: 0.15
+    n1_rate: [0.12, 0.03]      # 实现补充：N1 出现率决定进入题 B 的单位（00 第 14 节 12-05 记录）
+
+grid:                          # 第 2 节
+  h: [0.0, 0.25, 0.5, 0.75, 1.0]
+  amount: [real, x5, rest]
+  sigma_m: {low: 5.0, high: 30.0}     # 两档；校准后按“h = 0 时 B0+B2 − B0 ≈ 0.20 / 0.08”定（第 2 节）
+  sensitivity:
+    S1_saturation: {h: 0.0, amount: real, noise: low, saturation: true}
+    S2_volume: {h: 0.0, amount: real, noise: low, volume: true}

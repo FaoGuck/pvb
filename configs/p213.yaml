@@ -1,5 +1,5 @@
 # P213 模拟正对照（docs/13 🔒 2026-12-05）。由 scripts/p213_calibrate.py 校准“network”一节，校准完冻结（第 1.3 节）。
-# 校准状态：候选（12-05 坐标搜索 out/runs/P213_calibrate/20261205-1815_nogit 中 8 人全部在容差内、loss 最小的一组 r1 s_scale×1.33）；20 人复核见 05 交接
+# 校准状态：**已冻结**（12-05；坐标搜索 20261205-1752 / 1815，最终参数 = 8 人全部在容差内、loss 最小的一组；20 人复核 out/runs/P213_calibrate/20261205-1906_c929f8a：全部在容差内）。之后不再改 network 一节
 dataset_config: configs/datasets/p_d5_ds004080.yaml
 
 subjects:                      # 第 1.1 节：按被试编号顺序，UMCU06 起（跳过闸门 5 人）前 20 名可评估患者

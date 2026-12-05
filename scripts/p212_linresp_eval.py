@@ -80,7 +80,16 @@ def main():
     ap.add_argument("--config", default="configs/datasets/p_d5_ds004080.yaml")
     ap.add_argument("--subjects", default="")
     ap.add_argument("--procs", type=int, default=5)
+    ap.add_argument("--report-from", default="", help="已有运行目录：只从其 metrics.csv / subjects.tsv 重做组水平与报告")
     a = ap.parse_args()
+    if a.report_from:
+        d = Path(a.report_from)
+        met = pd.read_csv(d / "metrics.csv")
+        info = pd.read_csv(d / "subjects.tsv", sep="\t")
+        log = runs.Log(d)
+        log(f"--report-from（{runs.git_commit()}）：从 metrics.csv 重做组水平与报告，不重算患者")
+        summarize(d, met, info, list(info.subject), log)
+        return
     cfg = yaml.safe_load(open(CODE / a.config, encoding="utf-8"))
     data = Path(os.environ["PRJ_DATA"])
     all_subs = sorted(Path(f).name[: -len("_labels.parquet")] for f in glob.glob(str(data / cfg["labels_dir"] / "*_labels.parquet")))
@@ -101,11 +110,17 @@ def main():
             I.append(info); M += rows; log(msg)
     info = pd.DataFrame(I).sort_values("subject"); info.to_csv(d / "subjects.tsv", sep="\t", index=False)
     met = pd.DataFrame(M)
+    if len(met):
+        met.assign(exp_id=EXP_ID, git_commit=runs.git_commit()).to_csv(d / "metrics.csv", index=False)
+    summarize(d, met, info, subs, log)
+
+
+def summarize(d: Path, met: pd.DataFrame, info: pd.DataFrame, subs: list, log):
+    """组水平、读法与报告（也可用 --report-from 从已有运行目录的 metrics.csv / subjects.tsv 重做，不重算任何患者）。"""
     n_fail = int(info.get("note", pd.Series(dtype=str)).fillna("").str.contains("FAIL").sum())
     rep = [f"# {EXP_ID}（探索性，docs/12 第 2 节）", ""]
     n_ev = 0
     if len(met):
-        met.assign(exp_id=EXP_ID, git_commit=runs.git_commit()).to_csv(d / "metrics.csv", index=False)
         piv = met.pivot_table(index="subject", columns=["model", "feature_set", "metric"], values="value", aggfunc="first")
         G = []
         for a_, b_ in COMPS:
@@ -117,7 +132,8 @@ def main():
         G["q"] = group.bh_fdr(G["p"].to_numpy(float))       # 锁定：本文件全部比较一起
         G.to_csv(d / "group.tsv", sep="\t", index=False)
         med = met.groupby(["model", "feature_set", "metric"]).value.median().unstack("metric").round(4)
-        main_row = G[(G.compare == "B3+B4 − B3") & (G.metric == MAIN)].iloc[0]
+        # 列名 compare 与 DataFrame.compare 方法同名：必须用 G["compare"]（12-04 云上这里用了 G.compare → 空表 → IndexError）
+        main_row = G[(G["compare"] == "B3+B4 − B3") & (G["metric"] == MAIN)].iloc[0]
         verdict = ("1：B4 作补充经典基线" if main_row["median"] >= 0.05 and main_row["q"] < 0.05 else
                    "3：线性响应解释不了余量" if main_row["median"] <= 0 else "2：小幅信息，探索性")
         ce = piv[("ceiling", "split_half", MAIN)]

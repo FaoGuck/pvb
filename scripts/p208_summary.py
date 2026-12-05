@@ -33,6 +33,8 @@ def main():
     ap.add_argument("--runs", required=True, help="逗号分隔的运行目录（相对 $PRJ_OUT 的上一级或绝对路径）")
     ap.add_argument("--p206", default="", help="P206 运行目录（默认 runs/P206_eval_d5 最新）")
     ap.add_argument("--within-min", type=int, default=8)
+    ap.add_argument("--exclude", default="", help="逗号分隔的被试（docs/09：另报去掉闸门 5 人 = UMCU01–05）")
+    ap.add_argument("--suffix", default="", help="输出文件名后缀（如 _excl_gate），不覆盖主结果")
     a = ap.parse_args()
     out = Path(os.environ["PRJ_OUT"])
     parts = []
@@ -58,6 +60,10 @@ def main():
         wp, n_wp = fm.within_pair_spearman(g, g.amp_log, g.pred, a.within_min)
         rows.append(dict(mode=mode, variant=v, subject=s, n=len(g), **{MAIN: bl.safe_spearman(g.amp_log, g.pred), SECOND: wp}))
     S = pd.DataFrame(rows)
+    ex = {x for x in a.exclude.split(",") if x}
+    if ex:
+        S = S[~S.subject.isin(ex)].reset_index(drop=True)
+        print(f"去掉 {len(ex)} 名被试：", sorted(ex), "→ 剩", S.subject.nunique(), "名")
     p6 = Path(a.p206) if a.p206 else sorted((out / "runs" / "P206_eval_d5").glob("*_*"))[-1]
     M6 = pd.read_csv(p6 / "metrics.csv")
     ref = M6[(M6.model.isin(["baseline", "ceiling"])) & (M6.feature_set.isin(["B3", "split_half"]))]
@@ -94,14 +100,14 @@ def main():
     G["q_family"] = np.nan
     G.loc[fam, "q_family"] = group.bh_fdr(G.loc[fam, "p"].to_numpy(float))       # 锁定：主指标、两种方式 × 模型 × 预训练 / 随机
     sd = out / "summary"; sd.mkdir(parents=True, exist_ok=True)
-    S.to_csv(sd / "p208_subjects.csv", index=False); G.to_csv(sd / "p208_group.csv", index=False)
+    S.to_csv(sd / f"p208_subjects{a.suffix}.csv", index=False); G.to_csv(sd / f"p208_group{a.suffix}.csv", index=False)
     med = S.groupby(["mode", "variant"])[[MAIN, SECOND]].median().round(4)
     if ("split_half", MAIN) in ref:
         med["上限中位"] = float(ref[("split_half", MAIN)].median())
-    L = ["# P208 汇总（docs/09）", "", "- 运行：" + a.runs, f"- P206 参照：{p6.name}", "", "## 患者中位数", "", med.to_string(), "",
+    L = ["# P208 汇总（docs/09）", "", "- 运行：" + a.runs, f"- P206 参照：{p6.name}", f"- 去掉的被试：{sorted(ex) if ex else '无'}（剩 {S.subject.nunique()} 名）", "", "## 患者中位数", "", med.to_string(), "",
          "## 组水平（判据 = 题 B 主指标的“微调 − 同一头接经典”，q_family 一起 BH-FDR；其余为另报）", "",
          G[["mode", "variant", "compare", "metric", "n", "median", "ci_lo", "ci_hi", "n_pos", "p", "q_family"]].round(4).to_string(index=False)]
-    (sd / "p208_report.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+    (sd / f"p208_report{a.suffix}.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     print("\n".join(L))
 
 

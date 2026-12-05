@@ -1,7 +1,7 @@
-# pvb-p213-sim：P213 模拟正对照第一阶段（路径 F；docs/13 🔒 2026-12-05，探索性）
-# 由 tools/make_p213.py 从 pvb-p2full-t2.yaml 的 t2raw 任务生成，不要手改
-# 参数：--conds grid --subjects all --procs 56；脚本 timeout 150 min
-# 核对：data_in 行 74 人 / 117 个 run；SUMMARY exp=P213_sim_d5 tasks=… ok=… fail=0；之后本地 scripts/p213_summary.py
+# pvb-p213-sim：P213 模拟正对照第一阶段（docs/13 🔒 2026-12-05，探索性）。由 tools/make_p213.py 生成，不要手改
+# sim：噪声试探 5,20,60,150,300,600 µV（8 人）→ 自动定两档 → 主网格 32 条件 × 20 人；timeout 240 min
+# pathe：路径 E 10 人（BIDS → P202 → P204 → P212），与 sim 比对；timeout 120 min
+# 核对：sim 的 SUMMARY exp=P213_sim_d5 tasks=… ok=… fail=0、noise_levels.yaml；pathe 的 report.md（F / E 相关 ≥ 0.95）
 workflow:
   name: pvb-p213-sim
   resources:
@@ -9,7 +9,7 @@ workflow:
       gpu: 4
       cpu: 60
       memory: 360Gi
-      storage: 100Gi
+      storage: 120Gi
       platform: l20
   tasks:
   - name: sim
@@ -18,7 +18,7 @@ workflow:
     args: ["/tmp/entry.sh"]
     environment:
       PRJ_STEP: scripts/p213_sim_eval.py
-      PRJ_ARGS: "--conds grid --subjects all --procs 56"
+      PRJ_ARGS: "--noise-probe 5,20,60,150,300,600 --conds grid --subjects all --procs 56"
       PRJ_DATA_IN: data/t2/d5   # 只用于日志
       HTTP_PROXY: http://172.26.12.11:3128
       HTTPS_PROXY: http://172.26.12.11:3128
@@ -72,7 +72,7 @@ workflow:
         touch $ROOT/.start_marker; sleep 1
         if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
           cd $PRJ_CODE
-          PYTHONPATH=$PRJ_CODE MPLBACKEND=Agg MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 timeout 150m $PY $PRJ_STEP $PRJ_ARGS
+          PYTHONPATH=$PRJ_CODE MPLBACKEND=Agg MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 timeout 240m $PY $PRJ_STEP $PRJ_ARGS
           RC=$?
         fi
 
@@ -99,5 +99,96 @@ workflow:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/observation/   # P204 段表、通道表、电极坐标
     outputs:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
+  - name: pathe
+    image: nvcr.io/nvidia/pytorch:24.10-py3
+    command: ["/bin/bash"]
+    args: ["/tmp/entry.sh"]
+    environment:
+      PRJ_STEP: scripts/p213_path_e.py
+      PRJ_ARGS: "--n-subjects 10 --procs 16 --f-latest /osmo/run/workspace/proj_PVB/f_runs"
+      PRJ_DATA_IN: data/t2/d5   # 只用于日志
+      HTTP_PROXY: http://172.26.12.11:3128
+      HTTPS_PROXY: http://172.26.12.11:3128
+      NO_PROXY: localhost,127.0.0.1,172.26.11.53,172.26.0.0/16,10.96.0.0/12,10.244.0.0/12,192.168.0.0/16,10.0.0.0/8,.svc,.svc.cluster.local,.cnomnibot.com
+      PIP_CONFIG_FILE: /dev/null
+      OMP_NUM_THREADS: "1"             # 32 / 48 个进程并行时，每个进程的数值库只用 1 个线程（避免互相抢核）
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    files:
+    - path: /tmp/entry.sh
+      contents: |
+        set -u
+        ROOT=/osmo/run/workspace/proj_PVB
+        export PRJ_CODE=$ROOT/pvb PRJ_DATA=$ROOT/data PRJ_OUT=$ROOT/out
+        export PRJ_RUN_ID={{workflow_id}}_pathe
+        mkdir -p $PRJ_CODE $PRJ_DATA $PRJ_OUT/logs {{output}}
+        LOG=$PRJ_OUT/logs/$PRJ_RUN_ID.log
+        exec > >(tee -a $LOG) 2>&1
+        echo "===== PVB run $PRJ_RUN_ID  $(date '+%F %T')  host=$(hostname) ====="
+        echo "step=$PRJ_STEP args=$PRJ_ARGS data_in=$PRJ_DATA_IN"
+        ENV_OK=FAIL; CODE_OK=FAIL; DATA_OK=FAIL; RC=-1
+
+        # 1. 环境
+        EXPECT=83d7201844ec4d886b4971c6e7a72ab7c658e642f3ca3cd5a41d196b961eb67f
+        GOT=$(sha256sum {{input:0}}/s2r-venv.tar.gz | cut -d' ' -f1)
+        if [ "$GOT" = "$EXPECT" ]; then
+          mkdir -p /osmo/run/workspace/envs && tar -xzf {{input:0}}/s2r-venv.tar.gz -C /osmo/run/workspace/envs && ENV_OK=OK
+        else
+          echo "venv sha256 不符: $GOT"
+        fi
+        PY=/osmo/run/workspace/envs/s2r/bin/python
+
+        # 2. 代码（复制一份，可写）
+        cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK
+        # 提交号：容器里没有 .git（push 时排除），读 push_code.bat 写的 _git_version.txt
+        GV=$PRJ_CODE/_git_version.txt
+        if [ -f "$GV" ]; then
+          PRJ_GIT=$(sed -n 's/^git=\([^ ]*\).*/\1/p' "$GV"); PRJ_GIT_DIRTY=$(sed -n 's/.* dirty=\([0-9]*\).*/\1/p' "$GV")
+        else
+          PRJ_GIT=nogit; PRJ_GIT_DIRTY=-1
+        fi
+        export PRJ_GIT=${PRJ_GIT:-nogit} PRJ_GIT_DIRTY=${PRJ_GIT_DIRTY:--1}
+        echo "code: git=$PRJ_GIT dirty_files=$PRJ_GIT_DIRTY"
+
+        # 3. 数据：按原相对路径放好（目录是真目录，文件是指向输入的软链接，这样新写的文件能和输入区分开）
+        T2=$ROOT/data/t2/d5
+        mkdir -p $T2/ccep_labels $T2/observation && cp -as {{input:2}}/. $T2/ccep_labels/ && cp -as {{input:3}}/. $T2/observation/ && mkdir -p $ROOT/data/raw/ds004080 $ROOT/f_runs && cp -as {{input:4}}/. $ROOT/data/raw/ds004080/ && cp -as {{input:5}}/. $ROOT/f_runs/ && DATA_OK=OK
+        echo "data_in: 标签 $(ls $T2/ccep_labels/*_labels.parquet | wc -l) 人；段表 $(find -L $T2/observation -name '*_segments.parquet' | wc -l) 个 run（应为 74 人、117 个 run）"
+        echo "raw_meta: $(find -L $ROOT/data/raw/ds004080 -name '*_events.tsv' | wc -l) 个 events.tsv；路径 F 运行目录 $(ls $ROOT/f_runs)"
+
+        # 4. 运行
+        touch $ROOT/.start_marker; sleep 1
+        if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
+          cd $PRJ_CODE
+          PYTHONPATH=$PRJ_CODE MPLBACKEND=Agg MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 timeout 120m $PY $PRJ_STEP $PRJ_ARGS
+          RC=$?
+        fi
+
+        # 5. 收集：只把本次新产生或改动过的真实文件，按原相对路径写回（软链接 = 输入，不回传）
+        cd $ROOT
+        {
+          echo "run_id=$PRJ_RUN_ID"; echo "step=$PRJ_STEP $PRJ_ARGS"; echo "data_in=$PRJ_DATA_IN"
+          echo "git=$PRJ_GIT dirty=$PRJ_GIT_DIRTY"; echo "rc=$RC"; echo "finished=$(date '+%F %T')"
+        } > out/logs/$PRJ_RUN_ID.meta.txt
+        echo "--- 回传文件"
+        # 先把完整清单写进文件再显示前几行（11-23 修：原来 `| tee | head` 在 head 退出时连带终止 tee，清单被截断，多出的文件不回传）
+        find data out -type f -newer .start_marker -not -path "*/__pycache__/*" > /tmp/collected.txt 2>/dev/null
+        head -50 /tmp/collected.txt
+        echo "共 $(wc -l < /tmp/collected.txt) 个"
+        cp /tmp/collected.txt out/logs/$PRJ_RUN_ID.collected.txt && echo out/logs/$PRJ_RUN_ID.collected.txt >> /tmp/collected.txt
+        echo "SUMMARY env=$ENV_OK code=$CODE_OK data=$DATA_OK rc=$RC git=$PRJ_GIT"
+        sleep 2
+        xargs -a /tmp/collected.txt -r -d '\n' cp --parents -t {{output}}
+        exit 0
+    inputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/s2r/env/s2r-env-3/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/pvb/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/ccep_labels/   # P202 标签（几何与刺激计划）
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/observation/   # P204 段表、通道表、电极坐标
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/raw_meta/ds004080/   # 真实 sidecar（35 MB，不含信号）
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/out/runs/P213_sim_d5/   # sim 回传的路径 F 结果
+    - task: sim                 # sim 结束、回传之后才开始
+    outputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
   timeout:
-    exec_timeout: 180m
+    exec_timeout: 420m

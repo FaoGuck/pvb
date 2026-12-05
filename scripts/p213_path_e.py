@@ -76,6 +76,7 @@ def main():
     ap.add_argument("--procs", type=int, default=8)
     ap.add_argument("--f-run", default="", help="路径 F 的运行目录（有这两个条件）；给了就做比对")
     ap.add_argument("--keep-raw", action="store_true")
+    ap.add_argument("--f-latest", default="", help="P213_sim_d5 的上级目录：取其中最新、含 noise_levels.yaml 的运行目录作 --f-run，噪声低档也从它读")
     a = ap.parse_args()
     import p213_calibrate as cal
     c213 = yaml.safe_load(open(CODE / a.config, encoding="utf-8"))
@@ -87,6 +88,14 @@ def main():
     d = runs.new_run_dir(out, EXP_ID)
     runs.write_snapshot(d, {**c213, "_args": vars(a), "_subjects": subs})
     log = runs.Log(d)
+    if a.f_latest:
+        cands = sorted(p for p in Path(a.f_latest).glob("*_*") if (p / "metrics.csv").exists())
+        assert cands, f"{a.f_latest} 下没有路径 F 的结果"
+        a.f_run = str(cands[-1])
+        nl = Path(a.f_run) / "noise_levels.yaml"
+        if nl.exists():
+            c213["grid"]["sigma_m"] = yaml.safe_load(open(nl, encoding="utf-8"))
+        log(f"路径 F：{a.f_run}；噪声档 {c213['grid']['sigma_m']}")
     sig = float(c213["grid"]["sigma_m"]["low"])
     E = []
     for cond, h in CONDS:

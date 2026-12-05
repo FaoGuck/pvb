@@ -66,7 +66,7 @@ def write_run(net: Network, src_ieeg_dir: str, stem: str, dst_ieeg_dir: str, rng
                     X = X + v[:, None]
                 buf[t] = X[:, 0]
                 X = net._step(X, rng)
-            y = net.measure(buf.T, rng)                       # (n, m) µV
+            y = net.measure(buf.T, rng, obs=True)             # (n, m) µV；整段用观测段的噪声档（network.py 说明④）
             out = np.empty((len(names), m), np.float32)
             out[inn] = y[rows[inn]]
             out[~inn] = np.float32(spont_uv) * rng.standard_normal((int((~inn).sum()), m), dtype=np.float32)

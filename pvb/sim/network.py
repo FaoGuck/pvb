@@ -14,6 +14,8 @@
   ②双极两个触点都按兴奋注入（锁定原文“e1 处 −U、e2 处 +U”会让一半电极的直接响应为正峰，而 P202 只量负峰；真实数据的
     正反极性本来就合并处理）
   ③随机种子：网络结构（τ、W、H、b、s_p）只由被试号决定（各条件之间配对），噪声由 (条件号, 被试号) 决定
+  ④测量噪声分两处（12-05）：刺激试验用校准时的 network.sigma_m（条件不改它 → 已冻结的上限、N1 出现率等不随条件变化）；
+    条件的“测量噪声档”只加在观测段（自发活动）上 = 第 2 节要操纵的“观测信噪比”。路径 E 的连续记录整段用观测段的噪声档
 """
 from __future__ import annotations
 
@@ -66,7 +68,8 @@ class Network:
         self.gain = prm["spont_uv"] / float(np.median(self.sd_x))          # 测得自发标准差的中位 ≈ spont_uv µV
         self.U = prm["U_sd"] * float(np.median(self.sd_x))
         self.eta = float(prm["eta"])
-        self.sigma_m = float(cond.get("sigma_m", prm["sigma_m"]))
+        self.sigma_m = float(prm["sigma_m"])                       # 刺激试验（校准值）
+        self.sigma_m_obs = float(cond.get("sigma_m", prm["sigma_m"]))   # 观测段（条件的噪声档）
         self.sat = bool(cond.get("saturation", False))
         self.M = None
         if cond.get("volume", False):
@@ -107,7 +110,7 @@ class Network:
             X = self._step(X, rng, noise)
         return out.transpose(1, 2, 0)
 
-    def measure(self, x, rng, rows=None, noise: bool = True):
+    def measure(self, x, rng, rows=None, noise: bool = True, obs: bool = False):
         """x (n_rows, ...) 状态 → 测得 µV：−gain · b · x（+ 容积传导）+ 测量噪声。容积传导需要全部节点（rows=None）。"""
         rows = np.arange(len(self.names)) if rows is None else np.asarray(rows)
         b = (self.gain * self.b[rows]).astype(np.float32).reshape((-1,) + (1,) * (x.ndim - 1))
@@ -115,8 +118,9 @@ class Network:
         if self.M is not None:
             assert len(rows) == len(self.names), "容积传导要在全部节点上做"
             y = np.tensordot(self.M.astype(np.float32), y, axes=(1, 0))
-        if noise and self.sigma_m > 0:
-            y = y + np.float32(self.sigma_m) * rng.standard_normal(y.shape, dtype=np.float32)
+        sm = self.sigma_m_obs if obs else self.sigma_m
+        if noise and sm > 0:
+            y = y + np.float32(sm) * rng.standard_normal(y.shape, dtype=np.float32)
         return y
 
     def injection(self, pair: str, eff: float = 1.0) -> float:
@@ -128,7 +132,7 @@ class Network:
         """若干段自发活动（测得 µV）。lengths：每段样本数。返回 list[(n, L_i)]。"""
         L = int(max(lengths))
         x = self.run(len(lengths), L, rng, int(burn_s * SF))
-        y = self.measure(x, rng)                         # (n, m, L)
+        y = self.measure(x, rng, obs=True)               # (n, m, L)
         return [np.ascontiguousarray(y[:, i, : int(l)]) for i, l in enumerate(lengths)]
 
     def trials(self, pair_trials, rng, pre_s: float = 2.0, post_s: float = 0.6, burn_s: float = 0.3):

@@ -36,9 +36,25 @@ def run_pulses(net: Network, events: pd.DataFrame, rng) -> dict:
     return out
 
 
+def trial_mask(onsets_s, n_tot: int, win=(-2.0, 0.6)) -> np.ndarray:
+    """每次刺激的试验窗 [onset + win[0], onset + win[1]) → 布尔 (n_tot,)。"""
+    m = np.zeros(n_tot, bool)
+    lo, hi = int(round(win[0] * SF)), int(round(win[1] * SF))
+    for on in onsets_s:
+        p = int(round(float(on) * SF))
+        m[max(p + lo, 0): max(min(p + hi, n_tot), 0)] = True
+    return m
+
+
 def write_run(net: Network, src_ieeg_dir: str, stem: str, dst_ieeg_dir: str, rng, spont_uv: float,
-              chunk_s: float = 10.0, burn_s: float = 0.3) -> dict:
-    """stem = "<sub>_<ses>_task-SPESclin_run-XXXXXX"。返回 dict(n_samples, n_pulses)。"""
+              chunk_s: float = 10.0, burn_s: float = 0.3, trial_win=(-2.0, 0.6)) -> dict:
+    """stem = "<sub>_<ses>_task-SPESclin_run-XXXXXX"。返回 dict(n_samples, n_pulses, frac_trial)。
+
+    测量噪声随时间变（12-07 修）：每次刺激的试验窗 trial_win（默认 [−2, +0.6) s = 路径 F 的试验长度，覆盖 P202 的基线 SD 窗
+    [−2, −0.1] 和 N1 搜索窗 9–500 ms）用刺激试验的 net.sigma_m，其余样本用观测段的 net.sigma_m_obs。
+    注意：真实刺激间隔约 5 s，P204 观测段 = [+2 s, 下一脉冲 − 10 ms]，其后约 2 s 落在下一次刺激的试验窗里 → 路径 E 的观测段
+    噪声是两档混合，比路径 F 的观测段干净（真实时序里两者本来就是同一批样本，无法分开）。
+    """
     os.makedirs(dst_ieeg_dir, exist_ok=True)
     src, dst = os.path.join(src_ieeg_dir, stem), os.path.join(dst_ieeg_dir, stem)
     info = json.load(open(src + "_ieeg.json", encoding="utf-8"))
@@ -49,6 +65,8 @@ def write_run(net: Network, src_ieeg_dir: str, stem: str, dst_ieeg_dir: str, rng
     dur = float(info.get("RecordingDuration", ev["onset"].astype(float).max() + 5.0))
     n_tot = int(np.ceil(dur * SF))
     pulses = run_pulses(net, ev, rng)
+    on_all = ev.loc[ev["trial_type"] == "electrical_stimulation", "onset"].astype(float)
+    low = trial_mask(on_all, n_tot, trial_win)                # 全部刺激事件（含不在网络里的刺激对）
     rows = np.array([net.ci.get(u, -1) for u in up])
     inn = rows >= 0
     n = len(net.names)
@@ -66,7 +84,9 @@ def write_run(net: Network, src_ieeg_dir: str, stem: str, dst_ieeg_dir: str, rng
                     X = X + v[:, None]
                 buf[t] = X[:, 0]
                 X = net._step(X, rng)
-            y = net.measure(buf.T, rng, obs=True)             # (n, m) µV；整段用观测段的噪声档（network.py 说明④）
+            y = net.measure(buf.T, rng, noise=False)          # (n, m) µV，未加噪声（容积传导已在里面）
+            sd = np.where(low[a:a + m], net.sigma_m, net.sigma_m_obs).astype(np.float32)
+            y = y + sd[None, :] * rng.standard_normal(y.shape, dtype=np.float32)
             out = np.empty((len(names), m), np.float32)
             out[inn] = y[rows[inn]]
             out[~inn] = np.float32(spont_uv) * rng.standard_normal((int((~inn).sum()), m), dtype=np.float32)
@@ -90,7 +110,7 @@ def write_run(net: Network, src_ieeg_dir: str, stem: str, dst_ieeg_dir: str, rng
     if "sample_start" in ev2:
         ev2["sample_start"] = (ev2["onset"].astype(float) * SF).round().astype(np.int64) + 1
     ev2.to_csv(dst + "_events.tsv", sep="\t", index=False)
-    return dict(n_samples=n_tot, n_pulses=len(pulses))
+    return dict(n_samples=n_tot, n_pulses=len(pulses), frac_trial=float(low.mean()))
 
 
 def copy_session_files(src_ieeg_dir: str, dst_ieeg_dir: str, sub: str):

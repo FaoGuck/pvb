@@ -123,8 +123,35 @@ def test_reproducible_and_pipeline():
     assert rows, info
 
 
+def test_bids_writer_noise_windows():
+    """路径 E（12-07 修）：试验窗 [−2, +0.6) s 内噪声 = σ_m（刺激试验），窗外 = σ_obs（观测段）。信号置零只看噪声。"""
+    import json
+    import tempfile
+    from pvb.sim import bids_writer as bw
+    names, xyz = grid_geo()
+    net = Network(names, xyz, ["G00-G01"], {**PRM, "sigma_m": 10.0}, h=0.0, seed=4, cond=dict(sigma_m=300.0))
+    net.gain = 0.0
+    with tempfile.TemporaryDirectory() as td:
+        src, dst = os.path.join(td, "src"), os.path.join(td, "dst")
+        os.makedirs(src)
+        stem = "sub-x_ses-1_task-SPESclin_run-000001"
+        json.dump({"SamplingFrequency": 2048, "RecordingDuration": 20.0}, open(os.path.join(src, stem + "_ieeg.json"), "w"))
+        pd.DataFrame({"name": names + ["EKG"], "type": ["ECOG"] * len(names) + ["ECG"]}).to_csv(
+            os.path.join(src, stem + "_channels.tsv"), sep="	", index=False)
+        on = [3.0, 8.0, 13.0]
+        pd.DataFrame({"onset": on, "trial_type": "electrical_stimulation", "electrical_stimulation_site": "G00-G01"}).to_csv(
+            os.path.join(src, stem + "_events.tsv"), sep="	", index=False)
+        r = bw.write_run(net, src, stem, dst, np.random.default_rng(0), PRM["spont_uv"])
+        y = np.fromfile(os.path.join(dst, stem + "_ieeg.eeg"), "<f4").reshape(-1, len(names) + 1)[:, :len(names)]
+    m = bw.trial_mask(on, y.shape[0])
+    assert abs(r["frac_trial"] - 3 * 2.6 / 20.0) < 1e-3, r
+    s_in, s_out = float(y[m].std()), float(y[~m].std())
+    print(f"  试验窗占 {r['frac_trial']:.3f}；窗内噪声 SD {s_in:.1f} µV（应 10）、窗外 {s_out:.1f} µV（应 300）")
+    assert abs(s_in - 10.0) < 0.5 and abs(s_out - 300.0) < 5.0
+
+
 if __name__ == "__main__":
-    for f in [test_linear_response, test_gate, test_reproducible_and_pipeline]:
+    for f in [test_linear_response, test_gate, test_reproducible_and_pipeline, test_bids_writer_noise_windows]:
         print(f.__name__)
         f()
     print("全部通过")

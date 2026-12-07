@@ -46,7 +46,11 @@ def main():
     ap.add_argument("--probe", default="5,20,60,150,300,600")
     ap.add_argument("--inner-sim", type=int, default=240)
     ap.add_argument("--inner-e", type=int, default=120)
+    ap.add_argument("--only-pathe", action="store_true",
+                    help="→ workflows/pvb-p213-pathe.yaml：只重跑 pathe，读 Bucket 上已有的路径 F 结果（12-07 修路径 E 噪声后用）")
     a = ap.parse_args()
+    if a.only_pathe and a.name == "pvb-p213-sim":
+        a.name = "pvb-p213-pathe"
     lab_obs = ("        T2=$ROOT/data/t2/d5\n"
                "        mkdir -p $T2/ccep_labels $T2/observation && cp -as {{input:2}}/. $T2/ccep_labels/ && "
                "cp -as {{input:3}}/. $T2/observation/")
@@ -69,6 +73,12 @@ def main():
             f"# sim：噪声试探 {a.probe} µV（8 人）→ 自动定两档 → 主网格 32 条件 × 20 人；timeout {a.inner_sim} min\n"
             f"# pathe：路径 E 10 人（BIDS → P202 → P204 → P212），与 sim 比对；timeout {a.inner_e} min\n"
             "# 核对：sim 的 SUMMARY exp=P213_sim_d5 tasks=… ok=… fail=0、noise_levels.yaml；pathe 的 report.md（F / E 相关 ≥ 0.95）\n")
+    if a.only_pathe:
+        pe = rep(pe, "    - task: sim                 # sim 结束、回传之后才开始\n", "")
+        sim, a.inner_sim = "", 0
+        head = (f"# {a.name}：P213 只重跑路径 E（12-07：试验窗用 σ_m、其余用 σ_obs）。由 tools/make_p213.py --only-pathe 生成，不要手改\n"
+                f"# pathe：路径 E 10 人（BIDS → P202 → P204 → P212），与 Bucket 上最新的路径 F 结果比对；timeout {a.inner_e} min\n"
+                "# 核对：pathe 的 report.md（F / E 相关 ≥ 0.95）\n")
     total = a.inner_sim + a.inner_e + 60
     body = (f"workflow:\n  name: {a.name}\n  resources:\n    default:\n      gpu: 4\n      cpu: 60\n      memory: 360Gi\n"
             "      storage: 120Gi\n      platform: l20\n  tasks:\n" + sim + pe + f"  timeout:\n    exec_timeout: {total}m\n")

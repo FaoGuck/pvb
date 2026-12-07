@@ -56,7 +56,8 @@ def write_subject(args):
         dst_dir = str(sim_data / cfg["raw_dir"] / Path(src_dir).relative_to(raw))
         bw.copy_session_files(src_dir, dst_dir, sub)
         done.append(bw.write_run(net, src_dir, stem, dst_dir, rng, prm["spont_uv"]))
-    return sub, len(ev_files), sum(d["n_pulses"] for d in done), round(time.time() - t0, 1)
+    ft = float(np.average([d["frac_trial"] for d in done], weights=[d["n_samples"] for d in done]))
+    return sub, len(ev_files), sum(d["n_pulses"] for d in done), round(ft, 3), round(time.time() - t0, 1)
 
 
 def run_script(script: str, subs: list[str], env: dict, procs: int, log) -> int:
@@ -106,9 +107,9 @@ def main():
         sim_out.mkdir(parents=True, exist_ok=True)
         log(f"{cond}：写 BIDS（{len(subs)} 人）→ {sim_data}")
         with ProcessPoolExecutor(max_workers=a.procs) as ex:
-            for sub, n_run, n_pulse, sec in ex.map(write_subject, [(s, subs_all.index(s), h, sig, c213["network"], cfg, real, sim_data)
+            for sub, n_run, n_pulse, ft, sec in ex.map(write_subject, [(s, subs_all.index(s), h, sig, c213["network"], cfg, real, sim_data)
                                                                    for s in subs]):
-                log(f"  {sub}：{n_run} 个 run、{n_pulse} 次刺激、{sec} s")
+                log(f"  {sub}：{n_run} 个 run、{n_pulse} 次刺激、试验窗（低噪声）占 {ft:.3f}、{sec} s")
         env = {**os.environ, "PRJ_DATA": str(sim_data), "PRJ_OUT": str(sim_out), "PRJ_CODE": str(CODE),
                "PRJ_RUN_ID": f"{EXP_ID}_{cond}",               # P202 记 metrics 时要（云上由工作流设置）
                "MKL_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}

@@ -9,6 +9,8 @@
   （P205b / P212 同一评估集、折、预测头；SETS_ALL + 神谕 O + 上限；P211 份额）
 用法：PRJ_CODE=… PRJ_DATA=… PRJ_OUT=… python scripts/p213_sim_eval.py --conds grid --subjects all --procs 56
       冒烟：--conds h0.0_real_low --subjects 1
+      随机底线（12-07，事后 / 探索性）：--noise-seeds 1,2,3 --noise-levels 300,600 --exp-id P213_floor
+        → 每个条件再按噪声种子复制一份（条件名加 _n<种子>）：网络结构不变，标签与观测段的随机抽取换掉；种子 0 = 原路径 F（逐位相同）
 输出：$PRJ_OUT/runs/P213_sim_d5/<时间>_<git7>/  metrics.csv、subjects.tsv、conds.tsv、DONE（组水平与判据由 scripts/p213_summary.py 算）
 """
 from __future__ import annotations
@@ -68,10 +70,13 @@ def run_task(args):
     net = pt.make_network(geo, prm, c["h"], seed=k, cond=dict(sigma_m=sig, saturation=c.get("saturation", False),
                                                                volume=c.get("volume", False)))
     sens_i = 0 if not c["sens"] else 1 + sorted(c213["grid"].get("sensitivity", {})).index(c["sens"])
-    lab = pt.sim_labels(net, geo, cfg, np.random.default_rng([k, hi, sens_i, 1]))
-    accs, lags = pt.sim_observation(net, geo, cfg["observation"], c["amount"], np.random.default_rng([k, c["cond_id"], 2]))
+    ns = [int(c["noise_seed"])] if c.get("noise_seed") else []           # 0 / 无 = 原种子（逐位复现路径 F）
+    lab = pt.sim_labels(net, geo, cfg, np.random.default_rng([k, hi, sens_i, 1] + ns))
+    accs, lags = pt.sim_observation(net, geo, cfg["observation"], c["amount"], np.random.default_rng([k, c["cond_id"], 2] + ns))
     info, rows = pt.evaluate(net, geo, lab, cfg, pt.SETS_ALL, accs=accs, lags=lags, shares=True)
     tag = {key: c[key] for key in ["cond", "h", "amount", "noise", "sens"]}
+    if "noise_seed" in c:
+        tag["noise_seed"] = int(c["noise_seed"])
     info = {**tag, **info, "seconds": round(time.time() - t0, 1)}
     rows = [{**tag, **r} for r in rows]
     v = {(r["feature_set"], r["metric"]): r["value"] for r in rows}
@@ -89,6 +94,9 @@ def main():
     ap.add_argument("--procs", type=int, default=4)
     ap.add_argument("--noise-probe", default="", help="逗号分隔的观测段噪声 σ（µV）；给了就先在 h = 0、real 上试探，按 choose_noise 定低 / 高两档")
     ap.add_argument("--probe-subjects", type=int, default=8)
+    ap.add_argument("--noise-seeds", default="", help="逗号分隔的噪声种子；给了就把每个条件按种子复制（随机底线）")
+    ap.add_argument("--noise-levels", default="", help="低,高 两档 σ（µV），不跑噪声试探时用（如路径 F 定下的 300,600）")
+    ap.add_argument("--exp-id", default=EXP_ID)
     a = ap.parse_args()
     import p213_calibrate as cal
     c213 = yaml.safe_load(open(CODE / a.config, encoding="utf-8"))
@@ -96,7 +104,10 @@ def main():
     data = Path(os.environ["PRJ_DATA"])
     subs_all = cal.subject_list(data, cfg, c213)
     subs = subs_all if a.subjects == "all" else subs_all[: int(a.subjects)]
-    d = runs.new_run_dir(Path(os.environ["PRJ_OUT"]), EXP_ID)
+    d = runs.new_run_dir(Path(os.environ["PRJ_OUT"]), a.exp_id)
+    if a.noise_levels:
+        lo, hi_ = [float(x) for x in a.noise_levels.split(",")]
+        c213["grid"]["sigma_m"] = {"low": lo, "high": hi_}
     log = runs.Log(d)
     I, M = [], []
     if a.noise_probe:
@@ -123,9 +134,11 @@ def main():
         want = set(a.conds.split(","))
         C = [c for c in C if c["cond"] in want]
         assert C, f"没有匹配的条件：{a.conds}"
+    if a.noise_seeds:
+        C = [{**c, "cond": f"{c['cond']}_n{ns}", "noise_seed": int(ns)} for c in C for ns in a.noise_seeds.split(",") if ns != ""]
     runs.write_snapshot(d, {**c213, "_args": vars(a), "_subjects": subs, "_conds": [c["cond"] for c in C]})
     pd.DataFrame(C).to_csv(d / "conds.tsv", sep="\t", index=False)
-    log(f"{EXP_ID}: {len(C)} 个条件 × {len(subs)} 名虚拟患者 = {len(C) * len(subs)} 个任务；{a.procs} 进程")
+    log(f"{a.exp_id}: {len(C)} 个条件 × {len(subs)} 名虚拟患者 = {len(C) * len(subs)} 个任务；{a.procs} 进程")
     # 大任务先跑（x5 / rest 最慢），减少尾部空等
     order = {"x5": 0, "rest": 1, "real": 2}
     tasks = sorted([(c, s, subs_all.index(s), c213, cfg, data) for c in C for s in subs], key=lambda t: order[t[0]["amount"]])
@@ -144,10 +157,10 @@ def main():
     info.to_csv(d / "subjects.tsv", sep="\t", index=False)
     met = pd.DataFrame(M)
     if len(met):
-        met.assign(exp_id=EXP_ID, git_commit=runs.git_commit()).to_csv(d / "metrics.csv", index=False)
+        met.assign(exp_id=a.exp_id, git_commit=runs.git_commit()).to_csv(d / "metrics.csv", index=False)
     n_fail = int(info.get("note", pd.Series(dtype=str)).fillna("").str.startswith("FAIL").sum())
     n_ok = int((info.get("note", pd.Series(dtype=str)).fillna("") == "").sum())
-    log(f"SUMMARY exp={EXP_ID} tasks={len(tasks)} ok={n_ok} fail={n_fail}")
+    log(f"SUMMARY exp={a.exp_id} tasks={len(tasks)} ok={n_ok} fail={n_fail}")
     runs.mark_done(d)
 
 

@@ -102,22 +102,24 @@ def b4x_blocks(pool, units, allowed):
 
 
 def run_subject(args):
-    sub, k, c213, cfg, data = args
+    sub, k, c213, cfg, data, variants = args
     t0 = time.time()
     prm = c213["network"]
     geo = pt.load_geometry(sub, data, cfg)
     lab = None
     rows = []
     pt.FS.update({"B0+B4x": ["B0", "B4x"], "B0+Oh": ["B0", "Oh"]})
-    for variant, sig in [("est_s300", 300.0), ("est_s5", 5.0), ("exact", 300.0)]:
+    keep = None
+    for variant, sig in [v for v in [("est_s300", 300.0), ("est_s5", 5.0), ("exact", 300.0)] if v[0] in variants]:
         net = pt.make_network(geo, prm, 0.0, seed=k, cond=dict(sigma_m=sig))
         if lab is None:                                    # 与路径 F 的 h = 0、无敏感性同一标签种子
             lab = pt.sim_labels(net, geo, cfg, np.random.default_rng([k, 0, 0, 1]))
-        if variant != "exact":
+        if variant != "exact" or keep is None:            # 理论 B4 只借用估计累加量的覆盖率（σ 300、同一种子）
             # 观测段种子：与主网格 h0.00_real_low（cond_id 0）相同时 σ 300 复现路径 F
             accs, lags = pt.sim_observation(net, geo, cfg["observation"], "real", np.random.default_rng([k, 0, 2]))
-            keep = (accs, lags)
-        else:
+            if keep is None:
+                keep = (accs, lags)
+        if variant == "exact":
             accs, lags = keep
         Pool = lr.LagPool
         if variant == "exact":
@@ -149,23 +151,59 @@ def run_subject(args):
     return rows, f"OK {sub} {time.time() - t0:.0f} s"
 
 
+def pc1p_report(df: pd.DataFrame, f_run: Path, d: Path):
+    """PC-1′（事后，00 第 14 节 2026-12-07）：主网格 h = 0 的 6 个（观测量, 噪声）条件，路径 F 的估计 B0+B4 vs 理论 B0+B4。"""
+    from scipy.stats import wilcoxon
+    from pvb.stats.group import bh_fdr
+    F = pd.read_csv(f_run / "metrics.csv")
+    X = df[(df.variant == "exact")]
+    ex = X.pivot_table(index=["subject", "metric"], columns="feature_set", values="value")
+    rows = []
+    for c in sorted(F.cond.unique()):
+        if not c.startswith("h0.00_"):
+            continue
+        f = F[F.cond == c].pivot_table(index=["subject", "metric"], columns="feature_set", values="value")
+        for met in [pt.MAIN, pt.SECOND]:
+            fe = f.xs(met, level="metric"); xe = ex.xs(met, level="metric")
+            s = sorted(set(fe.index) & set(xe.index))
+            est, thy, b0, O = fe.loc[s, "B0+B4"], xe.loc[s, "B0+B4"], xe.loc[s, "B0"], xe.loc[s, "O"]
+            assert np.allclose(fe.loc[s, "B0"], b0), "B0 应与路径 F 相同（同一标签）"
+            ratio = (est - b0) / (thy - b0)
+            dd = (est - thy).to_numpy(float)
+            rows.append(dict(cond=c, metric=met, n=len(s), B0=b0.median(), est=est.median(), theory=thy.median(), O=O.median(),
+                             ratio=ratio.median(), d_med=np.median(dd), p=wilcoxon(dd).pvalue,
+                             theory_ge_O_005=bool(thy.median() >= O.median() - 0.05), est_ge_O_005=bool(est.median() >= O.median() - 0.05)))
+    R = pd.DataFrame(rows)
+    R["q"] = bh_fdr(R.p.to_numpy(float))
+    R.to_csv(d / "pc1p.tsv", sep="\t", index=False)
+    L = ["# P213 PC-1′（事后参照：理论 B4；00 第 14 节 2026-12-07）", "",
+         f"- 路径 F：{f_run.name}；理论 B4：本目录（{X.subject.nunique()} 人，h = 0，同一标签）",
+         "- ratio = (估计 − B0) / (理论 − B0) 的患者中位；d = 估计 − 理论；q = 12 个检验一起 BH-FDR", "",
+         R.round(4).to_string(index=False), ""]
+    (d / "pc1p.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+    print("\n".join(L))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/p213.yaml")
     ap.add_argument("--subjects", required=True)
     ap.add_argument("--procs", type=int, default=6)
+    ap.add_argument("--variants", default="est_s300,est_s5,exact")
+    ap.add_argument("--f-run", default="", help="给了就按 00 第 14 节 12-07 的 PC-1′ 写 pc1p.md：路径 F 的估计 B4 vs 本次理论 B4")
     a = ap.parse_args()
     import p213_calibrate as cal
     c213 = yaml.safe_load(open(CODE / a.config, encoding="utf-8"))
     cfg = yaml.safe_load(open(CODE / c213["dataset_config"], encoding="utf-8"))
     data = Path(os.environ["PRJ_DATA"])
     subs_all = cal.subject_list(data, cfg, c213)
-    subs = a.subjects.split(",")
+    subs = subs_all if a.subjects == "all" else a.subjects.split(",")
+    variants = a.variants.split(",")
     d = runs.new_run_dir(Path(os.environ["PRJ_OUT"]), EXP_ID)
     log = runs.Log(d)
     M = []
     with ProcessPoolExecutor(max_workers=a.procs) as ex:
-        for rows, msg in ex.map(run_subject, [(s, subs_all.index(s), c213, cfg, data) for s in subs]):
+        for rows, msg in ex.map(run_subject, [(s, subs_all.index(s), c213, cfg, data, variants) for s in subs]):
             M += rows; log(msg)
     df = pd.DataFrame(M)
     df.to_csv(d / "metrics.csv", index=False)
@@ -175,6 +213,8 @@ def main():
         L += [f"## {met}：患者中位（{len(subs)} 人）", "", t.groupby(level="variant").median().round(3).to_string(), ""]
     (d / "report.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     print("\n".join(L))
+    if a.f_run:
+        pc1p_report(df, Path(a.f_run), d)
     runs.mark_done(d) if hasattr(runs, "mark_done") else (d / "DONE").write_text(time.strftime("%Y-%m-%dT%H:%M:%S"))
 
 

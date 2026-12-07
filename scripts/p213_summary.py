@@ -123,7 +123,8 @@ def main():
               f"- 真实（P212，{len(R)} 人）：B0+B2 − B0 中位 {xm:+.3f}、B3+B4 − B3 中位 {ym:+.3f}", ""]
         hits = []
         for c in conds.index:
-            if conds.loc[c, "amount"] != "real" or conds.loc[c, "sens"] or c not in piv.index.get_level_values(0):
+            sens = conds.loc[c, "sens"]                  # 主网格从 tsv 读回是 NaN（NaN 为真值，12-07 修正）
+            if conds.loc[c, "amount"] != "real" or (pd.notna(sens) and str(sens)) or c not in piv.index.get_level_values(0):
                 continue
             P = piv.loc[c]
             xs = (P[("B0+B2", MAIN)] - P[("B0", MAIN)]).to_numpy(float)

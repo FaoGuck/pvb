@@ -30,10 +30,55 @@ datasets:
       E106: E106_window_d4_sval/20261202-0628_70910c1
       E106b: E106b_window_classical_d4_sval/20261202-0551_70910c1
       E108: E108_pool_d4_sval/20261202-0605_70910c1
+  d1_p117nd:          # P117 敏感性（docs/14；E101 / E103 不需要：main 只用下列 5 个实验）
+    runs:
+      E104: E104_random_init_d1_p117nd/20261208-0239_2fded7c
+      E106: E106_window_d1_p117nd/20261208-0222_2fded7c
+      E106b: E106b_window_classical_d1_p117nd/20261208-0210_2fded7c
+      E108: E108_pool_d1_p117nd/20261208-0213_2fded7c
+      E110: E110_history_d1_p117nd/20261208-0217_2fded7c
+  d1_p117ql:          # P117 敏感性（docs/14；E101 / E103 不需要：main 只用下列 5 个实验）
+    runs:
+      E104: E104_random_init_d1_p117ql/20261208-0239_2fded7c
+      E106: E106_window_d1_p117ql/20261208-0223_2fded7c
+      E106b: E106b_window_classical_d1_p117ql/20261208-0212_2fded7c
+      E108: E108_pool_d1_p117ql/20261208-0215_2fded7c
+      E110: E110_history_d1_p117ql/20261208-0218_2fded7c
+  d1_p117qt:          # P117 敏感性（docs/14；E101 / E103 不需要：main 只用下列 5 个实验）
+    runs:
+      E104: E104_random_init_d1_p117qt/20261208-0241_2fded7c
+      E106: E106_window_d1_p117qt/20261208-0224_2fded7c
+      E106b: E106b_window_classical_d1_p117qt/20261208-0212_2fded7c
+      E108: E108_pool_d1_p117qt/20261208-0215_2fded7c
+      E110: E110_history_d1_p117qt/20261208-0219_2fded7c
+  d4_p117nd:          # P117 敏感性（docs/14；E101 / E103 不需要：main 只用下列 5 个实验）
+    runs:
+      E104: E104_random_init_d4_p117nd/20261208-0245_2fded7c
+      E106: E106_window_d4_p117nd/20261208-0227_2fded7c
+      E106b: E106b_window_classical_d4_p117nd/20261208-0212_2fded7c
+      E108: E108_pool_d4_p117nd/20261208-0216_2fded7c
+      E110: E110_history_d4_p117nd/20261208-0220_2fded7c
+  d4_p117ql:          # P117 敏感性（docs/14；E101 / E103 不需要：main 只用下列 5 个实验）
+    runs:
+      E104: E104_random_init_d4_p117ql/20261208-0243_2fded7c
+      E106: E106_window_d4_p117ql/20261208-0226_2fded7c
+      E106b: E106b_window_classical_d4_p117ql/20261208-0212_2fded7c
+      E108: E108_pool_d4_p117ql/20261208-0216_2fded7c
+      E110: E110_history_d4_p117ql/20261208-0220_2fded7c
+  d4_p117qt:          # P117 敏感性（docs/14；E101 / E103 不需要：main 只用下列 5 个实验）
+    runs:
+      E104: E104_random_init_d4_p117qt/20261208-0349_2fded7c
+      E106: E106_window_d4_p117qt/20261208-0330_2fded7c
+      E106b: E106b_window_classical_d4_p117qt/20261208-0315_2fded7c
+      E108: E108_pool_d4_p117qt/20261208-0320_2fded7c
+      E110: E110_history_d4_p117qt/20261208-0324_2fded7c
 
 variants:            # 名字 d1 / d4 用于 exclude 与报告；判定只看 main
   main: {d1: d1_tie, d4: d4_main}
   sval: {d1: d1_tie, d4: d4_sval}
+  nd: {d1: d1_p117nd, d4: d4_p117nd}   # P117（docs/14）
+  ql: {d1: d1_p117ql, d4: d4_p117ql}   # P117（docs/14）
+  qt: {d1: d1_p117qt, d4: d4_p117qt}   # P117（docs/14）
 
 exclude:
   d4: [CON015]       # 锁定：D4 主分析 = 选中侧 keep_W3 ≥ 200（P112：CON015 只有 64），单列、不进检验

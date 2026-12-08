@@ -73,11 +73,17 @@ def make_wf(name: str, tasks: list, gpu: int, head: str, step="scripts/p120_laye
     (WF / f"{name}.yaml").write_text(head + f"# exec_timeout 按全部任务合计（{total} min）\n" + body, encoding="utf-8", newline="\n")
 
 
-# 全量：按实测耗时定（tools/make_p120.py 里改这里再生成）。(任务名, 数据集, 模型, 窗口)
-GPU, BUDGET, INNER = 4, 105, 120
-FULL = [("d1_reve_w4", "d1", "reve", "W4"), ("d1_reve_w1", "d1", "reve", "W1"),
-        ("d1_lc", "d1", "labram cbramod", "W1 W4"),
-        ("d4_reve", "d4", "reve", "W1 W4"), ("d4_lc", "d4", "labram cbramod", "W1 W4")]
+# 全量（Yunkai 12-08 定：按原方案，8 个任务各 4 卡，D1、D4 各一份工作流分两批提交）。每个任务固定一组被试 × 3 个模型 × W1 / W4。
+# 计时（smoke-1 / bench-1）：D1 每人每窗口 REVE 约 1480 s、LaBraM / CBraMod 约 475 s → 每人约 4860 卡·秒；
+# D1 每组 5 人（按试验数蛇形分组）约 24 300 卡·秒 / 4 卡 ≈ 101 min。D4 每组 3 人，按 E106b 每人耗时（与本实验同比例）均衡分组，
+# 估计每组 ≈ D1 的 0.9–1.1 倍。启动器到 BUDGET 分钟后不再开始新单元（没开始的记 skipped，之后补跑）；外层 timeout 给已开始的单元留足时间。
+GPU, BUDGET, INNER = 4, 100, 165
+FULL = {
+    "d1": [("d1_g1", "783 718 283 786 774"), ("d1_g2", "764 743 728 711 779"),
+           ("d1_g3", "766 735 749 768 734"), ("d1_g4", "761 739 759 780 767")],
+    "d4": [("d4_g1", "CON025 CON031 CON009"), ("d4_g2", "CON026 CON008 CON029"),
+           ("d4_g3", "CON020 CON006 CON022"), ("d4_g4", "CON021 CON019 CON001")],
+}
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
@@ -102,10 +108,11 @@ if __name__ == "__main__":
                 "# 核对：SUMMARY_P120 units_ok=2/2；log 里每单元秒数 → 定全量的分组与卡数\n")
         print("配置 2 份；工作流 workflows/pvb-p120-smoke.yaml")
     else:
-        tasks = [(n, ds, f"--exp configs/experiments/P120_layersel_{ds}.yaml --models {m} --windows {w} --budget-min {BUDGET}", INNER)
-                 for n, ds, m, w in FULL]
-        make_wf("pvb-p120-full", tasks, GPU,
-                "# pvb-p120-full：P120 T1 层与池化扫描（docs/15 第 7 节）。由 tools/make_p120.py 生成，不要手改\n"
-                f"# {len(FULL)} 个任务同时跑、各 {GPU} 卡；启动器预算 {BUDGET} min（之后不再开始新单元）、外层 timeout {INNER} min\n"
-                "# 核对：每个任务 SUMMARY_P120 units_ok=全部、skipped=0\n")
-        print("配置 2 份；工作流 workflows/pvb-p120-full.yaml")
+        for ds, groups in FULL.items():
+            tasks = [(n, ds, f"--exp configs/experiments/P120_layersel_{ds}.yaml --subjects {subs} --budget-min {BUDGET}", INNER)
+                     for n, subs in groups]
+            make_wf(f"pvb-p120-{ds}", tasks, GPU,
+                    f"# pvb-p120-{ds}：P120 T1 层与池化扫描（docs/15 第 7 节），{ds.upper()} 全部被试 × REVE / LaBraM / CBraMod × W1 / W4。由 tools/make_p120.py 生成，不要手改\n"
+                    f"# {len(groups)} 个任务同时跑、各 {GPU} 卡（每卡 1 个进程）；启动器预算 {BUDGET} min（之后不再开始新单元）、外层 timeout {INNER} min\n"
+                    "# 核对：每个任务 SUMMARY_P120 units_ok=全部、skipped=0（有 skipped 就补跑那几个单元）\n")
+        print("配置 2 份；工作流 workflows/pvb-p120-d1.yaml、pvb-p120-d4.yaml")

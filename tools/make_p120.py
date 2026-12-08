@@ -46,12 +46,12 @@ def make_cfgs():
                                                       encoding="utf-8", newline="\n")
 
 
-def task(name, ds, args, inner, TASK):
+def task(name, ds, args, inner, TASK, step="scripts/p120_layersel.py"):
     d1, u1, d2, u2 = D[ds]
     t = TASK
     t = rep(t, "  - name: run\n", f"  - name: {name}\n")
     t = rep(t, "export PRJ_RUN_ID={{workflow_id}}\n", "export PRJ_RUN_ID={{workflow_id}}_" + name + "\n")
-    t = rep(t, "      PRJ_STEP: scripts/s00_hello.py          # ★1", "      PRJ_STEP: scripts/p120_layersel.py")
+    t = rep(t, "      PRJ_STEP: scripts/s00_hello.py          # ★1", f"      PRJ_STEP: {step}")
     t = rep(t, '      PRJ_ARGS: ""   # ★2', f'      PRJ_ARGS: "{args}"')
     t = rep(t, "      PRJ_DATA_IN: data/audit/d1        # ★3", f"      PRJ_DATA_IN: {d1}")
     t = rep(t, "      PRJ_DATA_IN2: data/audit/d1_copy   # ★3b", f"      PRJ_DATA_IN2: {d2}")
@@ -62,10 +62,10 @@ def task(name, ds, args, inner, TASK):
     return t
 
 
-def make_wf(name: str, tasks: list, gpu: int, head: str):
+def make_wf(name: str, tasks: list, gpu: int, head: str, step="scripts/p120_layersel.py"):
     src = (WF / "pvb-run2.yaml").read_text(encoding="utf-8")
     TASK = src[src.index("  - name: run\n"): src.index("  timeout:\n")]
-    T = [task(n, ds, args, inner, TASK) for n, ds, args, inner in tasks]
+    T = [task(n, ds, args, inner, TASK, step) for n, ds, args, inner in tasks]
     total = sum(inner + 20 for *_, inner in tasks)
     body = (f"workflow:\n  name: {name}\n  resources:\n    default:\n      gpu: {gpu}\n      cpu: {15 * gpu}\n"
             f"      memory: {90 * gpu}Gi\n      storage: 150Gi\n      platform: l20\n  tasks:\n" + "".join(T) +
@@ -82,9 +82,17 @@ FULL = [("d1_reve_w4", "d1", "reve", "W4"), ("d1_reve_w1", "d1", "reve", "W1"),
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--bench", action="store_true")
     a = ap.parse_args()
     make_cfgs()
-    if a.smoke:
+    if a.bench:
+        args = "--groups reve:3:283,711,718 cbramod:4:283,711,718,728"
+        make_wf("pvb-p120-bench", [("bench", "d1", args, 150)], 1,
+                "# pvb-p120-bench：P120 一卡多进程吞吐实测（1 卡；REVE W4 3 进程 3 人，CBraMod W4 4 进程 4 人；同时记 nvidia-smi）。由 tools/make_p120.py --bench 生成，不要手改\n"
+                "# 对照：pvb-p120-smoke-1 单进程单元 REVE 1477 s、CBraMod 474 s → 定全量每卡进程数与卡数\n",
+                step="scripts/p120_bench.py")
+        print("工作流 workflows/pvb-p120-bench.yaml")
+    elif a.smoke:
         args = "--exp configs/experiments/P120_layersel_d1.yaml --subjects 283 --models reve cbramod --windows W4 --procs 2"
         make_wf("pvb-p120-smoke", [("timing", "d1", args, 60)], 2,
                 "# pvb-p120-smoke：P120 计时（D1 1 人 × REVE、CBraMod × W4，1000 次置换，2 进程各一卡）。由 tools/make_p120.py --smoke 生成，不要手改\n"

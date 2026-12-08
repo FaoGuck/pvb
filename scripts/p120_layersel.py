@@ -51,6 +51,8 @@ def _init_worker(q):
 
     global _DEV
     _DEV = torch.device(q.get())
+    if os.environ.get("P120_TORCH_THREADS"):  # 一卡多进程时限制每个进程的 CPU 线程（p120_bench / 全量工作流设置）
+        torch.set_num_threads(int(os.environ["P120_TORCH_THREADS"]))
 
 
 def candidates(emb_dir: Path, sub: str, base: pd.DataFrame, mspec: dict, window: str, cache: dict):

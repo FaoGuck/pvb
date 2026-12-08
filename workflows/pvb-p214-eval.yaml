@@ -1,0 +1,245 @@
+# pvb-p214-eval：C 组 T2 补充实验的评估（docs/15 第 7 节 🔒；实现 docs/15c 第 0 节）。由 tools/make_c_t2.py 生成，不要手改
+# 3 个任务并行、互不依赖；输入 = 标签 + 观测池 + lagcov + 6 个预训练模型表征（≈ 10 GB，不含 ds004080）
+#   p214（数据量曲线）≈ 1–1.5 h；p215（嵌入与经典连接度重叠，探索性）≈ 0.5 h；p4a（P4 的 N1 阈值 ± 一档、最近刺激触点距离）≈ 0.5 h
+# 预计 ≈ 4 卡 × (1.5 + 0.7 + 0.7) h × ¥2.8 ≈ ¥30（上限按外层 timeout ≈ ¥50）
+# 核对：各任务 data_in 行；SUMMARY exp=P214_datacurve_d5 subjects=73/74 fail=0、P215_t2_overlap_d5 subjects=73/74、
+#       P4_t2sens_d5 … fail=0；P214 report 的 100 % 基线 B0+B2 / B3 患者中位应 = P206 的 0.491 / 0.496
+workflow:
+  name: pvb-p214-eval
+  resources:
+    default:
+      gpu: 4
+      cpu: 60
+      memory: 360Gi
+      storage: 100Gi
+      platform: l20
+  tasks:
+  - name: p214
+    image: nvcr.io/nvidia/pytorch:24.10-py3
+    command: ["/bin/bash"]
+    args: ["/tmp/entry.sh"]
+    environment:
+      PRJ_STEP: scripts/p214_t2_datacurve.py
+      PRJ_ARGS: "--models brainbert,popt,mvpformer_s,mvpformer_m,chronos,moment --subjects all --procs 56"
+      PRJ_DATA_IN: data/t2/d5
+      PIP_CONFIG_FILE: /dev/null
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    files:
+    - path: /tmp/entry.sh
+      contents: |
+        set -u
+        ROOT=/osmo/run/workspace/proj_PVB
+        export PRJ_CODE=$ROOT/pvb PRJ_DATA=$ROOT/data PRJ_OUT=$ROOT/out
+        export PRJ_RUN_ID={{workflow_id}}_p214
+        mkdir -p $PRJ_CODE $PRJ_DATA $PRJ_OUT/logs {{output}}
+        LOG=$PRJ_OUT/logs/$PRJ_RUN_ID.log
+        exec > >(tee -a $LOG) 2>&1
+        echo "===== PVB run $PRJ_RUN_ID  $(date '+%F %T')  host=$(hostname) ====="
+        echo "step=$PRJ_STEP args=$PRJ_ARGS data_in=$PRJ_DATA_IN"
+        ENV_OK=FAIL; CODE_OK=FAIL; DATA_OK=FAIL; RC=-1
+        # 1. 环境 s2r-env-3（只读借用；与 P205 / P205b 相同）
+        EXPECT=83d7201844ec4d886b4971c6e7a72ab7c658e642f3ca3cd5a41d196b961eb67f
+        GOT=$(sha256sum {{input:0}}/s2r-venv.tar.gz | cut -d' ' -f1)
+        if [ "$GOT" = "$EXPECT" ]; then
+          mkdir -p /osmo/run/workspace/envs && tar -xzf {{input:0}}/s2r-venv.tar.gz -C /osmo/run/workspace/envs && ENV_OK=OK
+        else
+          echo "venv sha256 不符: $GOT"
+        fi
+        PY=/osmo/run/workspace/envs/s2r/bin/python
+        # 2. 代码
+        cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK
+        GV=$PRJ_CODE/_git_version.txt
+        PRJ_GIT=$( [ -f "$GV" ] && sed -n 's/^git=\([^ ]*\).*/\1/p' "$GV" || echo nogit )
+        export PRJ_GIT=${PRJ_GIT:-nogit}
+        echo "code: git=$PRJ_GIT"
+        # 3. 数据：data/t2/d5（标签、观测累加量、extract 刚回传的表征）
+        mkdir -p $PRJ_DATA/t2/d5/ccep_labels && cp -as {{input:2}}/. $PRJ_DATA/t2/d5/ccep_labels/ && mkdir -p $PRJ_DATA/t2/d5/observation && cp -as {{input:3}}/. $PRJ_DATA/t2/d5/observation/ && mkdir -p $PRJ_DATA/t2/d5/lagcov && cp -as {{input:4}}/. $PRJ_DATA/t2/d5/lagcov/ && mkdir -p $PRJ_DATA/t2/d5/fm/brainbert && cp -as {{input:5}}/. $PRJ_DATA/t2/d5/fm/brainbert/ && mkdir -p $PRJ_DATA/t2/d5/fm/popt && cp -as {{input:6}}/. $PRJ_DATA/t2/d5/fm/popt/ && mkdir -p $PRJ_DATA/t2/d5/fm/mvpformer_s && cp -as {{input:7}}/. $PRJ_DATA/t2/d5/fm/mvpformer_s/ && mkdir -p $PRJ_DATA/t2/d5/fm/mvpformer_m && cp -as {{input:8}}/. $PRJ_DATA/t2/d5/fm/mvpformer_m/ && mkdir -p $PRJ_DATA/t2/d5/fm/chronos && cp -as {{input:9}}/. $PRJ_DATA/t2/d5/fm/chronos/ && mkdir -p $PRJ_DATA/t2/d5/fm/moment && cp -as {{input:10}}/. $PRJ_DATA/t2/d5/fm/moment/ && DATA_OK=OK
+        echo "data_in: 标签 $(ls $PRJ_DATA/t2/d5/ccep_labels/*_labels.parquet | wc -l) 人（应 74）；观测池 $(find -L $PRJ_DATA/t2/d5/observation -name '*_obs.npz' | wc -l) 个 run（应 117）；lagcov $(find -L $PRJ_DATA/t2/d5/lagcov -name '*_lag.npz' 2>/dev/null | wc -l)；表征 $(find -L $PRJ_DATA/t2/d5 -name '*_emb.npz' | wc -l) 个（应 6 × 117 = 702）"
+        # 4. 运行
+        touch $ROOT/.start_marker; sleep 1
+        if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
+          cd $PRJ_CODE
+          PYTHONPATH=$PRJ_CODE MPLBACKEND=Agg timeout 160m $PY $PRJ_STEP $PRJ_ARGS
+          RC=$?
+        fi
+        # 5. 收集
+        cd $ROOT
+        { echo "run_id=$PRJ_RUN_ID"; echo "step=$PRJ_STEP $PRJ_ARGS"; echo "git=$PRJ_GIT"; echo "rc=$RC"; echo "finished=$(date '+%F %T')"; } > out/logs/$PRJ_RUN_ID.meta.txt
+        echo "--- 回传文件"
+        find data out -type f -newer .start_marker -not -path "*/__pycache__/*" > /tmp/collected.txt 2>/dev/null
+        head -30 /tmp/collected.txt
+        echo "共 $(wc -l < /tmp/collected.txt) 个"
+        cp /tmp/collected.txt out/logs/$PRJ_RUN_ID.collected.txt && echo out/logs/$PRJ_RUN_ID.collected.txt >> /tmp/collected.txt
+        echo "SUMMARY env=$ENV_OK code=$CODE_OK data=$DATA_OK rc=$RC git=$PRJ_GIT"
+        sleep 2
+        xargs -a /tmp/collected.txt -r -d '\n' cp --parents -t {{output}}
+        exit 0
+    inputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/s2r/env/s2r-env-3/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/pvb/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/ccep_labels/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/observation/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/lagcov/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/brainbert/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/popt/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/mvpformer_s/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/mvpformer_m/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/chronos/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/moment/
+    outputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
+  - name: p215
+    image: nvcr.io/nvidia/pytorch:24.10-py3
+    command: ["/bin/bash"]
+    args: ["/tmp/entry.sh"]
+    environment:
+      PRJ_STEP: scripts/p215_t2_overlap.py
+      PRJ_ARGS: "--models brainbert,popt,mvpformer_s,mvpformer_m,chronos,moment --subjects all --procs 56"
+      PRJ_DATA_IN: data/t2/d5
+      PIP_CONFIG_FILE: /dev/null
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    files:
+    - path: /tmp/entry.sh
+      contents: |
+        set -u
+        ROOT=/osmo/run/workspace/proj_PVB
+        export PRJ_CODE=$ROOT/pvb PRJ_DATA=$ROOT/data PRJ_OUT=$ROOT/out
+        export PRJ_RUN_ID={{workflow_id}}_p215
+        mkdir -p $PRJ_CODE $PRJ_DATA $PRJ_OUT/logs {{output}}
+        LOG=$PRJ_OUT/logs/$PRJ_RUN_ID.log
+        exec > >(tee -a $LOG) 2>&1
+        echo "===== PVB run $PRJ_RUN_ID  $(date '+%F %T')  host=$(hostname) ====="
+        echo "step=$PRJ_STEP args=$PRJ_ARGS data_in=$PRJ_DATA_IN"
+        ENV_OK=FAIL; CODE_OK=FAIL; DATA_OK=FAIL; RC=-1
+        # 1. 环境 s2r-env-3（只读借用；与 P205 / P205b 相同）
+        EXPECT=83d7201844ec4d886b4971c6e7a72ab7c658e642f3ca3cd5a41d196b961eb67f
+        GOT=$(sha256sum {{input:0}}/s2r-venv.tar.gz | cut -d' ' -f1)
+        if [ "$GOT" = "$EXPECT" ]; then
+          mkdir -p /osmo/run/workspace/envs && tar -xzf {{input:0}}/s2r-venv.tar.gz -C /osmo/run/workspace/envs && ENV_OK=OK
+        else
+          echo "venv sha256 不符: $GOT"
+        fi
+        PY=/osmo/run/workspace/envs/s2r/bin/python
+        # 2. 代码
+        cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK
+        GV=$PRJ_CODE/_git_version.txt
+        PRJ_GIT=$( [ -f "$GV" ] && sed -n 's/^git=\([^ ]*\).*/\1/p' "$GV" || echo nogit )
+        export PRJ_GIT=${PRJ_GIT:-nogit}
+        echo "code: git=$PRJ_GIT"
+        # 3. 数据：data/t2/d5（标签、观测累加量、extract 刚回传的表征）
+        mkdir -p $PRJ_DATA/t2/d5/ccep_labels && cp -as {{input:2}}/. $PRJ_DATA/t2/d5/ccep_labels/ && mkdir -p $PRJ_DATA/t2/d5/observation && cp -as {{input:3}}/. $PRJ_DATA/t2/d5/observation/ && mkdir -p $PRJ_DATA/t2/d5/lagcov && cp -as {{input:4}}/. $PRJ_DATA/t2/d5/lagcov/ && mkdir -p $PRJ_DATA/t2/d5/fm/brainbert && cp -as {{input:5}}/. $PRJ_DATA/t2/d5/fm/brainbert/ && mkdir -p $PRJ_DATA/t2/d5/fm/popt && cp -as {{input:6}}/. $PRJ_DATA/t2/d5/fm/popt/ && mkdir -p $PRJ_DATA/t2/d5/fm/mvpformer_s && cp -as {{input:7}}/. $PRJ_DATA/t2/d5/fm/mvpformer_s/ && mkdir -p $PRJ_DATA/t2/d5/fm/mvpformer_m && cp -as {{input:8}}/. $PRJ_DATA/t2/d5/fm/mvpformer_m/ && mkdir -p $PRJ_DATA/t2/d5/fm/chronos && cp -as {{input:9}}/. $PRJ_DATA/t2/d5/fm/chronos/ && mkdir -p $PRJ_DATA/t2/d5/fm/moment && cp -as {{input:10}}/. $PRJ_DATA/t2/d5/fm/moment/ && DATA_OK=OK
+        echo "data_in: 标签 $(ls $PRJ_DATA/t2/d5/ccep_labels/*_labels.parquet | wc -l) 人（应 74）；观测池 $(find -L $PRJ_DATA/t2/d5/observation -name '*_obs.npz' | wc -l) 个 run（应 117）；lagcov $(find -L $PRJ_DATA/t2/d5/lagcov -name '*_lag.npz' 2>/dev/null | wc -l)；表征 $(find -L $PRJ_DATA/t2/d5 -name '*_emb.npz' | wc -l) 个（应 702）"
+        # 4. 运行
+        touch $ROOT/.start_marker; sleep 1
+        if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
+          cd $PRJ_CODE
+          PYTHONPATH=$PRJ_CODE MPLBACKEND=Agg timeout 100m $PY $PRJ_STEP $PRJ_ARGS
+          RC=$?
+        fi
+        # 5. 收集
+        cd $ROOT
+        { echo "run_id=$PRJ_RUN_ID"; echo "step=$PRJ_STEP $PRJ_ARGS"; echo "git=$PRJ_GIT"; echo "rc=$RC"; echo "finished=$(date '+%F %T')"; } > out/logs/$PRJ_RUN_ID.meta.txt
+        echo "--- 回传文件"
+        find data out -type f -newer .start_marker -not -path "*/__pycache__/*" > /tmp/collected.txt 2>/dev/null
+        head -30 /tmp/collected.txt
+        echo "共 $(wc -l < /tmp/collected.txt) 个"
+        cp /tmp/collected.txt out/logs/$PRJ_RUN_ID.collected.txt && echo out/logs/$PRJ_RUN_ID.collected.txt >> /tmp/collected.txt
+        echo "SUMMARY env=$ENV_OK code=$CODE_OK data=$DATA_OK rc=$RC git=$PRJ_GIT"
+        sleep 2
+        xargs -a /tmp/collected.txt -r -d '\n' cp --parents -t {{output}}
+        exit 0
+    inputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/s2r/env/s2r-env-3/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/pvb/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/ccep_labels/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/observation/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/lagcov/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/brainbert/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/popt/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/mvpformer_s/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/mvpformer_m/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/chronos/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/moment/
+    outputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
+  - name: p4a
+    image: nvcr.io/nvidia/pytorch:24.10-py3
+    command: ["/bin/bash"]
+    args: ["/tmp/entry.sh"]
+    environment:
+      PRJ_STEP: scripts/p4_t2_sens.py
+      PRJ_ARGS: "--variants n1tight,n1loose,distnear --models brainbert,popt,mvpformer_s,mvpformer_m,chronos,moment --subjects all --procs 56"
+      PRJ_DATA_IN: data/t2/d5
+      PIP_CONFIG_FILE: /dev/null
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    files:
+    - path: /tmp/entry.sh
+      contents: |
+        set -u
+        ROOT=/osmo/run/workspace/proj_PVB
+        export PRJ_CODE=$ROOT/pvb PRJ_DATA=$ROOT/data PRJ_OUT=$ROOT/out
+        export PRJ_RUN_ID={{workflow_id}}_p4a
+        mkdir -p $PRJ_CODE $PRJ_DATA $PRJ_OUT/logs {{output}}
+        LOG=$PRJ_OUT/logs/$PRJ_RUN_ID.log
+        exec > >(tee -a $LOG) 2>&1
+        echo "===== PVB run $PRJ_RUN_ID  $(date '+%F %T')  host=$(hostname) ====="
+        echo "step=$PRJ_STEP args=$PRJ_ARGS data_in=$PRJ_DATA_IN"
+        ENV_OK=FAIL; CODE_OK=FAIL; DATA_OK=FAIL; RC=-1
+        # 1. 环境 s2r-env-3（只读借用；与 P205 / P205b 相同）
+        EXPECT=83d7201844ec4d886b4971c6e7a72ab7c658e642f3ca3cd5a41d196b961eb67f
+        GOT=$(sha256sum {{input:0}}/s2r-venv.tar.gz | cut -d' ' -f1)
+        if [ "$GOT" = "$EXPECT" ]; then
+          mkdir -p /osmo/run/workspace/envs && tar -xzf {{input:0}}/s2r-venv.tar.gz -C /osmo/run/workspace/envs && ENV_OK=OK
+        else
+          echo "venv sha256 不符: $GOT"
+        fi
+        PY=/osmo/run/workspace/envs/s2r/bin/python
+        # 2. 代码
+        cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK
+        GV=$PRJ_CODE/_git_version.txt
+        PRJ_GIT=$( [ -f "$GV" ] && sed -n 's/^git=\([^ ]*\).*/\1/p' "$GV" || echo nogit )
+        export PRJ_GIT=${PRJ_GIT:-nogit}
+        echo "code: git=$PRJ_GIT"
+        # 3. 数据：data/t2/d5（标签、观测累加量、extract 刚回传的表征）
+        mkdir -p $PRJ_DATA/t2/d5/ccep_labels && cp -as {{input:2}}/. $PRJ_DATA/t2/d5/ccep_labels/ && mkdir -p $PRJ_DATA/t2/d5/observation && cp -as {{input:3}}/. $PRJ_DATA/t2/d5/observation/ && mkdir -p $PRJ_DATA/t2/d5/fm/brainbert && cp -as {{input:4}}/. $PRJ_DATA/t2/d5/fm/brainbert/ && mkdir -p $PRJ_DATA/t2/d5/fm/popt && cp -as {{input:5}}/. $PRJ_DATA/t2/d5/fm/popt/ && mkdir -p $PRJ_DATA/t2/d5/fm/mvpformer_s && cp -as {{input:6}}/. $PRJ_DATA/t2/d5/fm/mvpformer_s/ && mkdir -p $PRJ_DATA/t2/d5/fm/mvpformer_m && cp -as {{input:7}}/. $PRJ_DATA/t2/d5/fm/mvpformer_m/ && mkdir -p $PRJ_DATA/t2/d5/fm/chronos && cp -as {{input:8}}/. $PRJ_DATA/t2/d5/fm/chronos/ && mkdir -p $PRJ_DATA/t2/d5/fm/moment && cp -as {{input:9}}/. $PRJ_DATA/t2/d5/fm/moment/ && DATA_OK=OK
+        echo "data_in: 标签 $(ls $PRJ_DATA/t2/d5/ccep_labels/*_labels.parquet | wc -l) 人（应 74）；观测池 $(find -L $PRJ_DATA/t2/d5/observation -name '*_obs.npz' | wc -l) 个 run（应 117）；lagcov $(find -L $PRJ_DATA/t2/d5/lagcov -name '*_lag.npz' 2>/dev/null | wc -l)；表征 $(find -L $PRJ_DATA/t2/d5 -name '*_emb.npz' | wc -l) 个（应 702）"
+        # 4. 运行
+        touch $ROOT/.start_marker; sleep 1
+        if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
+          cd $PRJ_CODE
+          PYTHONPATH=$PRJ_CODE MPLBACKEND=Agg timeout 100m $PY $PRJ_STEP $PRJ_ARGS
+          RC=$?
+        fi
+        # 5. 收集
+        cd $ROOT
+        { echo "run_id=$PRJ_RUN_ID"; echo "step=$PRJ_STEP $PRJ_ARGS"; echo "git=$PRJ_GIT"; echo "rc=$RC"; echo "finished=$(date '+%F %T')"; } > out/logs/$PRJ_RUN_ID.meta.txt
+        echo "--- 回传文件"
+        find data out -type f -newer .start_marker -not -path "*/__pycache__/*" > /tmp/collected.txt 2>/dev/null
+        head -30 /tmp/collected.txt
+        echo "共 $(wc -l < /tmp/collected.txt) 个"
+        cp /tmp/collected.txt out/logs/$PRJ_RUN_ID.collected.txt && echo out/logs/$PRJ_RUN_ID.collected.txt >> /tmp/collected.txt
+        echo "SUMMARY env=$ENV_OK code=$CODE_OK data=$DATA_OK rc=$RC git=$PRJ_GIT"
+        sleep 2
+        xargs -a /tmp/collected.txt -r -d '\n' cp --parents -t {{output}}
+        exit 0
+    inputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/s2r/env/s2r-env-3/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/pvb/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/ccep_labels/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/observation/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/brainbert/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/popt/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/mvpformer_s/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/mvpformer_m/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/chronos/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/t2/d5/fm/moment/
+    outputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
+  timeout:
+    exec_timeout: 190m

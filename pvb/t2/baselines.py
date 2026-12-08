@@ -86,12 +86,15 @@ def b2(units: pd.DataFrame, pool: ObsPool, owner_mask: np.ndarray) -> np.ndarray
 
 
 def build_features(units: pd.DataFrame, fold_of_pair: dict, pool: ObsPool | None, excl_folds: set,
-                   b2_pair_map: dict | None = None, source: pd.DataFrame | None = None, extra=None) -> dict:
+                   b2_pair_map: dict | None = None, source: pd.DataFrame | None = None, extra=None,
+                   keep_pairs: set | None = None) -> dict:
     """对 units（同一组“可用折”）构造 B0/B1/B2。excl_folds = 不可用的折；source = 患者全部单位（B1 的标签来源，
     只取可用折的刺激对）。b2_pair_map：置换时 刺激对 → 取其 B2 的刺激对。
     extra（P206，2026-11-27）：extra(units, allowed) → {块名: (n, d) 数组}，allowed = 可用折的刺激对集合；
-    基础模型表征只能来自 allowed 刺激对的观测段（pvb/t2/fm.py 的 EmbedPool 保证）。"""
-    allowed = {p for p, f in fold_of_pair.items() if f not in excl_folds}
+    基础模型表征只能来自 allowed 刺激对的观测段（pvb/t2/fm.py 的 EmbedPool 保证）。
+    keep_pairs（P214，2026-12-08；默认 None = 原行为）：只保留这些刺激对——可用折集合与它取交集（没抽中的刺激对
+    不进 B1 的标签来源、不进 B2 / extra 的观测段平均）。"""
+    allowed = {p for p, f in fold_of_pair.items() if f not in excl_folds and (keep_pairs is None or p in keep_pairs)}
     src = units if source is None else source
     feats = {"B0": b0(units.dist_mm.to_numpy(float)), "B1": b1(units, src, allowed)}
     if pool is not None:
@@ -175,16 +178,20 @@ def safe_auc(y, s) -> float:
 def cv_predict(units: pd.DataFrame, fold_of_pair: dict, pool: ObsPool | None, sets: list[str], cfg_b: dict,
                fixed_C: dict | None = None, b2_pair_map: dict | None = None, target: str = "n1_detected",
                task: str = "clf", source: pd.DataFrame | None = None, feature_sets: dict | None = None,
-               extra=None, pca_blocks: tuple = (), n_pc: int = 0, cache_hi: bool = True) -> tuple[dict, dict]:
+               extra=None, pca_blocks: tuple = (), n_pc: int = 0, cache_hi: bool = True,
+               keep_pairs: set | None = None) -> tuple[dict, dict]:
     """外层 K 折（按刺激对的折）。返回 {set: 每个单位的预测分数}、{(set, fold): 选中的 C（或 α）}。
     task = clf（P205，目标 N1 有无，按 AUROC 选 C，网格 cfg_b["C_grid"]）/ reg（P205b，连续目标，按 Spearman 选 α，
     网格 cfg_b["alpha_grid"]）。source = B1 的标签来源（默认 units 本身；P205b 传 P205 的全部评估单位）。
     P206（2026-11-27；默认值下行为不变）：feature_sets = {set: [块名…]}（默认 FEATURE_SETS）；extra 见 build_features；
     pca_blocks 里的块排在最后，在预测头里只在训练集上 PCA 到 n_pc 维（_fit_predict）。
     cache_hi（2026-11-30）：高维块的“填补 → 标准化 → PCA”只取决于训练行，与 C / α 和特征组合无关 → 每个“外层折 × 内层留出”
-    只算一次（_hi_transform + _fit_predict_z），结果与 cache_hi=False（原来的逐次重算）逐位相同（tests/test_t2_p206.py 核对）。"""
+    只算一次（_hi_transform + _fit_predict_z），结果与 cache_hi=False（原来的逐次重算）逐位相同（tests/test_t2_p206.py 核对）。
+    keep_pairs（P214 数据量曲线，2026-12-08；默认 None 时行为逐位不变）：训练单位只取这些刺激对的单位，特征的“可用折”
+    也与它取交集；测试折的单位不受影响（全部评估）。tests/test_p214.py 核对。"""
     FS = FEATURE_SETS if feature_sets is None else feature_sets
     fold = units.stim_pair.map(fold_of_pair).to_numpy()
+    kept = np.ones(len(units), bool) if keep_pairs is None else units.stim_pair.isin(keep_pairs).to_numpy()
     reg = task == "reg"
     y = units[target].to_numpy(float if reg else bool)
     src = units if source is None else source
@@ -196,16 +203,20 @@ def cv_predict(units: pd.DataFrame, fold_of_pair: dict, pool: ObsPool | None, se
         te = fold == f
         if not te.any():
             continue
-        Fte = build_features(units[te], fold_of_pair, pool, {f}, b2_pair_map, source=src, extra=extra)
+        Fte = build_features(units[te], fold_of_pair, pool, {f}, b2_pair_map, source=src, extra=extra,
+                             keep_pairs=keep_pairs)
         tr_parts = {}
+        trm = {g: (fold == g) & kept for g in range(K)}   # keep_pairs = None 时就是 fold == g
         for g in range(K):
-            if g == f or not (fold == g).any():
+            if g == f or not trm[g].any():
                 continue
-            tr_parts[g] = build_features(units[fold == g], fold_of_pair, pool, {f, g}, b2_pair_map, source=src,
-                                         extra=extra)
+            tr_parts[g] = build_features(units[trm[g]], fold_of_pair, pool, {f, g}, b2_pair_map, source=src,
+                                         extra=extra, keep_pairs=keep_pairs)
         gs = sorted(tr_parts)
-        ytr = np.concatenate([y[fold == g] for g in gs])
-        gtr = np.concatenate([np.full((fold == g).sum(), g) for g in gs])
+        if not gs:                                         # keep_pairs 下训练集可能为空：这一折不预测（NaN）
+            continue
+        ytr = np.concatenate([y[trm[g]] for g in gs])
+        gtr = np.concatenate([np.full(trm[g].sum(), g) for g in gs])
         Zc: dict = {}                                      # 2026-11-30：高维块的变换缓存，键 = (块名…, 内层留出 h 或 "out")
         for s in sets:
             lo_cols = [c for c in FS[s] if c not in pca_blocks]
@@ -214,7 +225,7 @@ def cv_predict(units: pd.DataFrame, fold_of_pair: dict, pool: ObsPool | None, se
             n_hi = sum(Fte[c].shape[1] for c in hi_cols)
             use_z = cache_hi and n_hi > 0 and n_pc > 0
             if use_z:
-                Ltr = np.concatenate([np.hstack([tr_parts[g][c] for c in lo_cols] or [np.zeros(((fold == g).sum(), 0))])
+                Ltr = np.concatenate([np.hstack([tr_parts[g][c] for c in lo_cols] or [np.zeros((trm[g].sum(), 0))])
                                       for g in gs])
                 Lte = np.hstack([Fte[c] for c in lo_cols] or [np.zeros((te.sum(), 0))])
                 Htr = np.concatenate([np.hstack([tr_parts[g][c] for c in hi_cols]) for g in gs])

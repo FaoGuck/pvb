@@ -1,0 +1,54 @@
+# P119b T1 数据量曲线：经典 W1 / W4、prev1
+# docs/15 第 6.3、7 节（2026-12-08 锁定，看结果之前）；由 tools/make_p119.py 生成，不要手改
+# 评估协议与 T1 合并主检验的 _tie 配置相同（E106b_window_classical_d1_tie 等）：keep_W3、y_cont / y_bin、正则网格、tie_tol、1000 次置换
+exp_id: E119b_curve_cls_d4
+dataset: d4
+seed: 0
+
+trials:
+  keep_column: keep_W3
+targets:
+  y_cont:
+    column: mep_resid
+    task: regression
+  y_bin:
+    column: mep_resid
+    task: classification
+    split: block_median
+train_fraction:
+  fractions: [0.25, 0.5, 0.75, 1.0]
+  seeds: [0, 1, 2]
+  min_per_block: 10
+
+predictors:
+  classical_W1:
+    window: W1
+    prefixes: [pow_W1_, loc_W1_, glob_W1_, slope_W1, offset_W1]
+    columns: [mu_sin, mu_cos, mu_amp]
+  classical_W4:
+    window: W4
+    prefixes: [pow_W4_, loc_W4_, glob_W4_, slope_W4, offset_W4]
+    columns: [mu_sin, mu_cos, mu_amp]
+  prev1:
+    type: history
+    kind: causal
+    lags: [1]
+    window: 25
+
+cv:
+  outer: leave_one_block_out
+  inner: leave_one_block_out
+  standardize: train_fold
+  pca: [none]
+ridge:
+  alphas: {logspace: [-2, 6, 33]}
+  inner_metric: mse
+logistic:
+  lambdas: {logspace: [-1, 4, 11]}
+  newton_iters: 25
+  inner_metric: auc
+  tie_tol: 1.0e-4
+
+permutation:
+  n: 1000
+  within: block

@@ -1,0 +1,44 @@
+# P119 分层（支持证据）：只用 μ 幅值高的一半试验，P1、P2
+# docs/15 第 6.3、7 节（2026-12-08 锁定，看结果之前）；由 tools/make_p119.py 生成，不要手改
+# 评估协议与 T1 合并主检验的 _tie 配置相同（E106b_window_classical_d1_tie 等）：keep_W3、y_cont / y_bin、正则网格、tie_tol、1000 次置换
+exp_id: E119_state_muhigh_d4
+dataset: d4
+seed: 0
+
+trials:
+  keep_column: keep_W3
+  subset: mu_high
+targets:
+  y_cont:
+    column: mep_resid
+    task: regression
+  y_bin:
+    column: mep_resid
+    task: classification
+    split: block_median
+
+predictors:
+  P1_phase:
+    window: W1
+    columns: [mu_sin, mu_cos]
+  P2_phase_amp:
+    window: W1
+    columns: [mu_sin, mu_cos, mu_logamp, mu_sin_x_logamp, mu_cos_x_logamp]
+
+cv:
+  outer: leave_one_block_out
+  inner: leave_one_block_out
+  standardize: train_fold
+  pca: [none]
+ridge:
+  alphas: {logspace: [-2, 6, 33]}
+  inner_metric: mse
+logistic:
+  lambdas: {logspace: [-1, 4, 11]}
+  newton_iters: 25
+  inner_metric: auc
+  tie_tol: 1.0e-4
+
+permutation:
+  n: 1000
+  within: block

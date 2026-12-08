@@ -1,0 +1,21 @@
+# P215-T1 嵌入与经典特征重叠（探索性；scripts/p215_t1_overlap.py）
+# docs/15 第 6.3、7 节（2026-12-08 锁定，看结果之前）；由 tools/make_p119.py 生成，不要手改
+# 评估协议与 T1 合并主检验的 _tie 配置相同（E106b_window_classical_d1_tie 等）：keep_W3、y_cont / y_bin、正则网格、tie_tol、1000 次置换
+exp_id: E215_overlap_d4
+dataset: d4
+trials:
+  keep_column: keep_W3
+windows: [W1, W4]
+models:
+  - {name: reve, dir: reve, window: W1}
+  - {name: labram, dir: labram, window: W1}
+  - {name: cbramod, dir: cbramod, window: W1}
+  - {name: reve, dir: reve, window: W4}
+  - {name: labram, dir: labram, window: W4}
+  - {name: cbramod, dir: cbramod, window: W4}
+  - {name: random_reve_s0, dir: random_init_reve, window: W4, seed: 0}
+  - {name: random_labram_s0, dir: random_init_labram, window: W4, seed: 0}
+  - {name: random_cbramod_s0, dir: random_init_cbramod, window: W4, seed: 0}
+ridge:
+  alphas: {logspace: [-2, 6, 33]}
+  inner_metric: mse

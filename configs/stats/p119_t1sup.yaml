@@ -1,0 +1,44 @@
+# P119 / P119b / P123 / P215-T1 汇总（scripts/p119_stats.py；docs/15 第 6.3、7 节，2026-12-08 锁定）
+# runs：写 “<exp_id>” = 取最新一个有 DONE 的运行；跑完后改成 “<exp_id>/<运行>” 写死（可复现）
+runs:
+  d1:
+    E119: E119_state_d1
+    E119mu: E119_state_muhigh_d1
+    E119b_cls: E119b_curve_cls_d1
+    E119b_fm: E119b_curve_fm_d1
+    E123: E123_seqdep_d1
+    E215: E215_overlap_d1
+  d4:
+    E119: E119_state_d4
+    E119mu: E119_state_muhigh_d4
+    E119b_cls: E119b_curve_cls_d4
+    E119b_fm: E119b_curve_fm_d4
+    E123: E123_seqdep_d4
+    E215: E215_overlap_d4
+
+# 合理性核对用的已有运行（= configs/stats/s09_t1_merged.yaml 的 d1_tie / d4_main，只读）
+reference:
+  d1:
+    E106b: E106b_window_classical_d1_tie/20261202-0504_70910c1
+    E106: E106_window_d1_tie/20261202-0513_70910c1
+    E110: E110_history_d1_tie/20261129-0719_b89ec3e
+  d4:
+    E106b: E106b_window_classical_d4/20261202-0535_70910c1
+    E106: E106_window_d4/20261202-0611_70910c1
+    E110: E110_history_d4/20261202-0307_784aa47
+
+# 描述性分析读的本地文件（只读）：D1 经典特征在 S2R（只读借用），D1 qc 用 P117 副本（S2R 原表列全保留 + 3 列）
+classical_dir:
+  d1: D:/proj_LLM/proj/proj_S2R/data/features/d1/classical
+  d4: D:/proj_LLM/proj/proj_PVB/data/features/d4/classical
+qc_dir:
+  d1: D:/proj_LLM/proj/proj_PVB/data/interim/d1/qc_p117
+  d4: D:/proj_LLM/proj/proj_PVB/data/interim/d4/qc
+
+exclude:
+  d4: [CON015]       # 同 12-02 锁定：D4 主分析不含 CON015
+
+p123_order: [prev1, prev3, prev3_mean, roll10, prev1_plus_roll10, prev1_blockdm, prev1_raw, roll10_raw, prev1_raw_blockdm, block_idx]
+n_flip: 100000
+n_boot: 10000
+seed: 0

@@ -1,0 +1,65 @@
+# P120 T1 层与池化扫描（docs/15 第 7 节，2026-12-08 锁定）。由 tools/make_p120.py 从 E106_window_d4.yaml 生成，不要手改
+# 除 exp_id、predictors → select、windows、pca 只做 none、排除 CON015 外，与 E106_window_d4 完全相同（试验、目标、正则网格、打平规则、置换与种子）
+# 运行：scripts/p120_layersel.py --exp configs/experiments/P120_layersel_d4.yaml
+exp_id: P120_layersel_d4
+dataset: d4
+seed: 0
+trials:
+  keep_column: keep_W3
+targets:
+  y_cont:
+    column: mep_resid
+    task: regression
+  y_bin:
+    column: mep_resid
+    task: classification
+    split: block_median
+cv:
+  outer: leave_one_block_out
+  inner: leave_one_block_out
+  standardize: train_fold
+  pca:
+  - none
+ridge:
+  alphas:
+    logspace:
+    - -2
+    - 6
+    - 33
+  inner_metric: mse
+logistic:
+  lambdas:
+    logspace:
+    - -1
+    - 4
+    - 11
+  newton_iters: 25
+  inner_metric: auc
+  tie_tol: 0.0001
+permutation:
+  n: 1000
+  within: block
+select:
+  reve:
+    dir: reve
+    pools:
+    - meanpool
+    - c4
+    layers: all
+  labram:
+    dir: labram
+    pools:
+    - meanpool
+    - c4
+    layers: all
+  cbramod:
+    dir: cbramod
+    pools:
+    - meanpool
+    - c4
+    layers: all
+windows:
+- W1
+- W4
+exclude_subjects:
+- CON015

@@ -1,0 +1,28 @@
+# P120 统计（scripts/p120_stats.py）。设计：docs/15 第 7 节 P120 行（2026-12-08 锁定）
+# 主比较族 = 3 个模型 × W1 / W4 的“选出的模型 − 同窗口经典”（6 个比较，双侧）；每个目标各自一族 BH-FDR（与 12-02 合并主检验相同：
+#   y_cont、y_bin 各自 FDR）；统计量 = scripts/s09m_merged.py 的按数据集分层符号秩（翻转 100 000 次，种子 0）
+# 经典 W1 / W4 用合并主检验的同一次运行（configs/stats/s09_t1_merged.yaml 的 E106b），E106 / E108 只用来核对固定选择的末层
+# P120 的运行（全量跑完后填；一个数据集可以有几次运行，例如按模型分任务）
+
+p120_runs:
+  d1: []
+  d4: []
+
+ref_runs:
+  d1:
+    E106b: E106b_window_classical_d1_tie/20261202-0504_70910c1
+    E106: E106_window_d1_tie/20261202-0513_70910c1
+    E108: E108_pool_d1_tie/20261202-0504_70910c1
+  d4:
+    E106b: E106b_window_classical_d4/20261202-0535_70910c1
+    E106: E106_window_d4/20261202-0611_70910c1
+    E108: E108_pool_d4/20261202-0549_70910c1
+
+exclude:
+  d4: [CON015]
+
+models: [reve, labram, cbramod]
+windows: [W1, W4]
+n_flip: 100000
+n_boot: 10000
+seed: 0

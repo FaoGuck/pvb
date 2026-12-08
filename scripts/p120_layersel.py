@@ -144,6 +144,37 @@ def report(met: pd.DataFrame, sel: pd.DataFrame, path: Path, header: list[str]):
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
 
 
+def mps_start() -> str:
+    """开 CUDA MPS：同一张卡上的多个进程可以真正并发跑内核（不开时只能分时轮流，一卡多进程没有提速，见 pvb-p120-bench-1）。
+    不改任何计算，只改调度。必须在本进程和子进程碰 CUDA 之前调用；子进程从 os.environ 继承管道目录。"""
+    import subprocess
+    d = Path("/tmp/p120_mps")
+    for sub in ("pipe", "log"):
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    os.environ["CUDA_MPS_PIPE_DIRECTORY"] = str(d / "pipe")
+    os.environ["CUDA_MPS_LOG_DIRECTORY"] = str(d / "log")
+    try:
+        r = subprocess.run(["nvidia-cuda-mps-control", "-d"], capture_output=True, text=True, timeout=30)
+        return f"mps 启动 rc={r.returncode} {(r.stdout + r.stderr).strip()[:200]}"
+    except Exception as e:  # noqa: BLE001
+        return f"mps 启动失败 {e!r}（照常跑，只是不并发）"
+
+
+def mps_stop(rd: Path) -> str:
+    import shutil
+    import subprocess
+    try:
+        srv = subprocess.run(["nvidia-cuda-mps-control"], input="get_server_list" + chr(10), capture_output=True,
+                             text=True, timeout=30).stdout.strip()
+        subprocess.run(["nvidia-cuda-mps-control"], input="quit" + chr(10), capture_output=True, text=True, timeout=30)
+        f = Path(os.environ.get("CUDA_MPS_LOG_DIRECTORY", "/nonexistent")) / "control.log"
+        if f.exists():
+            shutil.copy(f, rd / "mps_control.log")
+        return f"mps 结束；用过的服务进程 [{srv}]（非空 = 确实走了 MPS）"
+    except Exception as e:  # noqa: BLE001
+        return f"mps 结束时出错 {e!r}"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--exp", required=True)
@@ -155,7 +186,9 @@ def main():
     ap.add_argument("--budget-min", type=float, default=1e9, help="超过这么多分钟后不再开始新的单元（已开始的跑完）")
     ap.add_argument("--emb-dir")
     ap.add_argument("--out-root")
+    ap.add_argument("--mps", action="store_true", help="开 CUDA MPS（一卡多进程时用）")
     a = ap.parse_args()
+    mps_msg = mps_start() if a.mps else "mps 未开"
 
     import torch
 
@@ -178,6 +211,7 @@ def main():
     runs.write_snapshot(rd, {**cfg, "_resolved": {"devices": devs, "subjects_arg": a.subjects, "models": models,
                                                  "windows": windows, "git": runs.git_commit(), "run_id": os.environ.get("PRJ_RUN_ID")}})
     log = runs.Log(rd)
+    log(f"[P120] {mps_msg}")
     subs = a.subjects or sorted(p.name[4:-len("_qc.parquet")] for p in (data / "interim" / ds / "qc").glob("sub-*_qc.parquet"))
     excl = {str(x).removeprefix("sub-") for x in cfg.get("exclude_subjects", [])}
     subs = [s for s in subs if s not in excl]
@@ -229,6 +263,8 @@ def main():
                [f"# {cfg['exp_id']} 结果概况（P120）", "",
                 f"- 运行目录 {rd.name}；git {runs.git_commit()}；GPU {n_gpu}、进程 {procs}；用时 {time.time() - t0:.0f} s；置换 {n_perm} 次",
                 f"- 单元 完成 {len(ok)} / 跳过 {len(skipped)} / 失败 {len(errors)}（共 {len(jobs)}）；每单元平均秒数 {per}"])
+    if a.mps:
+        log(f"[P120] {mps_stop(rd)}")
     if not errors and not skipped:
         runs.mark_done(rd)
     log(f"SUMMARY_P120 units_ok={len(ok)}/{len(jobs)} skipped={len(skipped)} failed={len(errors)} run_dir={rd}")

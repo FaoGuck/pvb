@@ -86,10 +86,13 @@ if __name__ == "__main__":
     a = ap.parse_args()
     make_cfgs()
     if a.bench:
-        args = "--groups reve:3:283,711,718 cbramod:4:283,711,718,728"
-        make_wf("pvb-p120-bench", [("bench", "d1", args, 150)], 1,
-                "# pvb-p120-bench：P120 一卡多进程吞吐实测（1 卡；REVE W4 3 进程 3 人，CBraMod W4 4 进程 4 人；同时记 nvidia-smi）。由 tools/make_p120.py --bench 生成，不要手改\n"
-                "# 对照：pvb-p120-smoke-1 单进程单元 REVE 1477 s、CBraMod 474 s → 定全量每卡进程数与卡数\n",
+        # bench-1（7560f89，不开 MPS）：REVE 3 进程 1445 s/单元、CBraMod 4 进程 451 s/单元，与单进程几乎相同（分时轮流）
+        # bench-2：开 MPS 再测（先 CBraMod 4 进程，与 bench-1 直接对比；再 REVE 4 进程、CBraMod 8 进程看能堆到多少）
+        args = ("--groups cbramod:4:283,711,718,728 reve:4:283,711,718,728 "
+                "cbramod:8:283,711,718,728,734,735,739,743 --extra --mps")
+        make_wf("pvb-p120-bench", [("bench", "d1", args, 120)], 1,
+                "# pvb-p120-bench：P120 一卡多进程 + CUDA MPS 吞吐实测（1 卡，D1 W4；同时记 nvidia-smi）。由 tools/make_p120.py --bench 生成，不要手改\n"
+                "# 对照：单进程单元 REVE 1477 s、CBraMod 474 s；不开 MPS 时 CBraMod 4 进程 4 人墙钟 1804 s → 定全量每卡进程数与卡数\n",
                 step="scripts/p120_bench.py")
         print("工作流 workflows/pvb-p120-bench.yaml")
     elif a.smoke:

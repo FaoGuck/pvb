@@ -1,6 +1,6 @@
-# pvb-p120-bench：P120 一卡多进程吞吐实测（1 卡；REVE W4 3 进程 3 人，CBraMod W4 4 进程 4 人；同时记 nvidia-smi）。由 tools/make_p120.py --bench 生成，不要手改
-# 对照：pvb-p120-smoke-1 单进程单元 REVE 1477 s、CBraMod 474 s → 定全量每卡进程数与卡数
-# exec_timeout 按全部任务合计（170 min）
+# pvb-p120-bench：P120 一卡多进程 + CUDA MPS 吞吐实测（1 卡，D1 W4；同时记 nvidia-smi）。由 tools/make_p120.py --bench 生成，不要手改
+# 对照：单进程单元 REVE 1477 s、CBraMod 474 s；不开 MPS 时 CBraMod 4 进程 4 人墙钟 1804 s → 定全量每卡进程数与卡数
+# exec_timeout 按全部任务合计（140 min）
 workflow:
   name: pvb-p120-bench
   resources:
@@ -17,7 +17,7 @@ workflow:
     args: ["/tmp/entry.sh"]
     environment:
       PRJ_STEP: scripts/p120_bench.py
-      PRJ_ARGS: "--groups reve:3:283,711,718 cbramod:4:283,711,718,728"
+      PRJ_ARGS: "--groups cbramod:4:283,711,718,728 reve:4:283,711,718,728 cbramod:8:283,711,718,728,734,735,739,743 --extra --mps"
       PRJ_DATA_IN: data/interim/d1/qc
       PRJ_DATA_IN2: data/features/d1
       HTTP_PROXY: http://172.26.12.11:3128
@@ -72,7 +72,7 @@ workflow:
         touch $ROOT/.start_marker; sleep 1
         if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
           cd $PRJ_CODE
-          PYTHONPATH=$PRJ_CODE MPLBACKEND=Agg timeout 150m $PY $PRJ_STEP $PRJ_ARGS
+          PYTHONPATH=$PRJ_CODE MPLBACKEND=Agg timeout 120m $PY $PRJ_STEP $PRJ_ARGS
           RC=$?
         fi
 
@@ -100,4 +100,4 @@ workflow:
     outputs:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
   timeout:
-    exec_timeout: 170m
+    exec_timeout: 140m

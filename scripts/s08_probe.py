@@ -86,9 +86,10 @@ def select_columns(df: pd.DataFrame, spec: dict) -> list[str]:
     return cols
 
 
-def load_base(data: Path, sub: str, keep_col: str) -> pd.DataFrame:
+def load_base(data: Path, sub: str, keep_col: str, extra: tuple = ()) -> pd.DataFrame:
+    """extra：配置里目标用到的其他列（2026-12-08 P117 的 mep_lnraw）；默认只读 mep_resid，与原来逐字相同。"""
     q = pd.read_parquet(data / "interim" / _DSET / "qc" / f"sub-{sub}_qc.parquet")
-    q = q[["aligned_idx", "block", keep_col, "mep_resid", "emg_valid"]]
+    q = q[["aligned_idx", "block", keep_col, "mep_resid", "emg_valid"] + [c for c in extra if c != "mep_resid"]]
     return q[q[keep_col].astype(bool)].sort_values("aligned_idx").reset_index(drop=True)
 
 
@@ -165,7 +166,8 @@ def run_subject(args):
     base_row = {"exp_id": cfg["exp_id"], "run_id": os.environ.get("PRJ_RUN_ID", "local"), "git_commit": runs.git_commit(),
                 "dataset": cfg["dataset"]}
     try:
-        m = load_base(data, s, cfg["trials"]["keep_column"])
+        m = load_base(data, s, cfg["trials"]["keep_column"],
+                      tuple(sorted({t["column"] for t in cfg["targets"].values()})))
         blocks = m["block"].to_numpy()
         rng = np.random.default_rng(int(cfg["seed"]) * 100003 + sub_seed(s))
         perm = cv.permutation_index(blocks, n_perm, rng)          # 同一被试所有预测器、所有实验共用同一组置换

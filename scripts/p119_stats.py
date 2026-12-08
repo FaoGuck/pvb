@@ -144,10 +144,10 @@ def selfcheck_groups(G: Gains, data: Path, cfg) -> pd.DataFrame:
     return E, pd.DataFrame(out)
 
 
-def desc_phase(cfg) -> pd.DataFrame:
+def desc_phase(cfg) -> tuple[pd.DataFrame, pd.DataFrame]:
     """描述（不检验）：每人 mep_resid 在波谷（|φ| > 3π/4）与波峰（|φ| < π/4）的均值差；8 个相位分箱的均值（减去该人总均值）。
     全部保留试验与 μ 幅值高的一半各算一次。"""
-    rows = []
+    rows, trials = [], []
     edges = np.linspace(-np.pi, np.pi, 9)
     for d in DS:
         for p in sorted(Path(cfg["classical_dir"][d]).glob("sub-*_classical.parquet")):
@@ -157,6 +157,8 @@ def desc_phase(cfg) -> pd.DataFrame:
             f = pd.read_parquet(p, columns=["aligned_idx", "mu_phase", "mu_amp"])
             q = pd.read_parquet(Path(cfg["qc_dir"][d]) / f"{s}_qc.parquet", columns=["aligned_idx", "keep_W3", "mep_resid"])
             x = q[q["keep_W3"].astype(bool)].merge(f, on="aligned_idx")
+            trials.append(x[["aligned_idx", "mu_phase", "mu_amp", "mep_resid"]].assign(dataset=d, subject=s,
+                                                                                     mu_high=x["mu_amp"] >= x["mu_amp"].median()))
             for sub_lab, xx in (("all", x), ("mu_high", x[x["mu_amp"] >= x["mu_amp"].median()])):
                 y = xx["mep_resid"] - xx["mep_resid"].mean()
                 ph = xx["mu_phase"].to_numpy()
@@ -166,7 +168,7 @@ def desc_phase(cfg) -> pd.DataFrame:
                 for k in range(8):
                     r[f"bin{k}"] = float(y[b == k].mean()) if (b == k).any() else np.nan
                 rows.append(r)
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows), pd.concat(trials, ignore_index=True)
 
 
 def p119b(G: Gains, cfg) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -313,7 +315,8 @@ def main():
     sd.mkdir(parents=True, exist_ok=True)
     T1 = p119(G, cfg)
     E, SG = selfcheck_groups(G, Path(os.environ.get("PRJ_DATA", "")), cfg)
-    DP = desc_phase(cfg)
+    DP, TR = desc_phase(cfg)
+    TR.to_parquet(out / "summary" / "p119_trials_phase.parquet", index=False)   # 逐试验相位、μ 幅值、MEP 残差（作图用）
     T2, C = p119b(G, cfg)
     CK = check_frac1(G, cfg)
     T3 = p123(G, cfg)

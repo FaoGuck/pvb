@@ -1,15 +1,22 @@
 @echo off
-rem 来自 S2R 505b298 的 tools/pull_*.bat，2026-11-26 复制并改前缀为 pvb/
 chcp 65001 >nul
-rem 2026-12-09 起日常用 pull_run.bat <运行编号>（只拉那次运行回传的文件，十几秒）；本文件遍历整个 data/ out/（约 30 分钟），只在补齐时偶尔用
+rem 来自 S2R 505b298 的 tools/pull_*.bat，2026-11-26 复制并改前缀为 pvb/
+rem 2026-12-09 起：不带参数 = 快速拉取新结束的运行（见下面 setlocal 后的说明）；只要某一次运行用 pull_run.bat <运行编号>
 rem Download Bucket pvb/data/ and pvb/out/  ->  local data\ and out\   (only new/changed files, never deletes)
 rem data/raw/ (42 GB) is excluded on purpose.
 rem Big binary intermediates (*.h5 *.npy *.pt) stay in the Bucket by default (external link is ~2-4 MB/s); *.npz always stays there.
-rem   pull_results.bat          -> reports, tables, logs, figures only (fast)
+rem   pull_results.bat sync     -> full traversal: reports, tables, logs, figures only (~30 min)
 rem   pull_results.bat full     -> also the big files (S3 alone is ~9 GB, ~1 hour)
 rem   pull_results.bat meta     -> also small sidecars under data/raw/ (*.json *.tsv *.txt *.vhdr *.vmrk CHANGES README*, av_ccep ccepData_*.mat ~22 MB), no signal files
 rem   data/raw/_manifest/ and data/raw/_logs/ are always pulled (download lists, logs)  [PVB 2026-11-26]
 setlocal
+rem 2026-12-09：不带参数 = 快速拉取：只拉“上次拉取之后新结束的运行”回传的文件（按 out/logs/*.collected.txt，记在 out/logs/_pull_done.txt），
+rem 只列 out/logs 一个目录，不遍历 Bucket，十几秒。要遍历整个 data/ out/ 补齐时用 pull_results.bat sync（约 30 分钟）；full / meta 也走遍历
+if "%~1"=="" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0pull_run.ps1"
+  pause
+  exit /b
+)
 set "SITE=C:\Users\Admin（无密码）\Desktop/s2r-bucket"
 set "REMOTE=/tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb"
 for %%I in ("%~dp0..\..") do set "ROOT=%%~fI"

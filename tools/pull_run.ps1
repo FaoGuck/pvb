@@ -3,14 +3,15 @@
 # (paths relative to the container ROOT = relative to the Bucket prefix pvb/ = relative to local proj_PVB\).
 # Step 1: get only out/logs/<workflow_id>_* (one directory listing).
 # Step 2: for every line of every collected.txt -> one WinSCP "get" (no directory listing at all).
-# Usage (via pull_run.bat):  pull_run.bat <workflow_id> [<workflow_id> ...] [full]
+# Usage: pull_results.bat              -> every run not pulled yet (state: out/logs/_pull_done.txt); lists only out/logs
+#        pull_run.bat <workflow_id> [<workflow_id> ...] [full]   -> just these runs
 #   default: skip *.npz *.npy *.h5 *.pt *.safetensors, raw/ and models/  (same rule as pull_results.bat)
 #   full   : skip only *.npz and raw/
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Args0)
 $ErrorActionPreference = "Stop"
 $full = $Args0 -contains "full"
-$ids = @($Args0 | Where-Object { $_ -ne "full" -and $_ -ne "" })
-if ($ids.Count -eq 0) { Write-Host "usage: pull_run.bat <workflow_id> [...] [full]   e.g. pull_run.bat pvb-p216-prep-1"; exit 2 }
+$ids = @($Args0 | Where-Object { $_ -and $_ -ne "full" })
+$newMode = ($ids.Count -eq 0)      # no id -> every run whose collected.txt has not been processed yet (out/logs/_pull_done.txt)
 
 $ROOT = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path          # ...\proj_PVB
 $SITE = "$env:USERPROFILE\Desktop/s2r-bucket"
@@ -35,10 +36,25 @@ function Invoke-WinSCP([string[]]$lines, [string]$tag) {
 }
 
 # ---- step 1: logs / meta / collected lists of these workflows
-$l1 = foreach ($id in $ids) { "get -filemask=`"$id`_*`" `"$REMOTE/out/logs/*`" `"$logs\`"" }
-Invoke-WinSCP $l1 "logs" | Out-Null
-$lists = foreach ($id in $ids) { Get-ChildItem $logs -Filter "$id`_*.collected.txt" -ErrorAction SilentlyContinue }
-if (-not $lists) { Write-Host "No collected.txt for: $($ids -join ', ')  (workflow still running, or id wrong?)"; exit 1 }
+$state = Join-Path $logs "_pull_done.txt"
+if ($newMode) {
+    # first use: everything already on disk was pulled by earlier full syncs -> mark as done
+    if (-not (Test-Path $state)) {
+        $init = @(Get-ChildItem $logs -Filter "*.collected.txt" | ForEach-Object { $_.Name })
+        [IO.File]::WriteAllLines($state, $init, $utf8)
+        Write-Host "initialised $state with $($init.Count) runs already on disk"
+    }
+    # only the out/logs directory itself is listed (subfolders excluded), not the whole tree
+    Invoke-WinSCP @("synchronize local -filemask=`"*.collected.txt; *.meta.txt | */`" `"$logs`" `"$REMOTE/out/logs`"") "logs" | Out-Null
+    $done = @{}; Get-Content $state -Encoding UTF8 | ForEach-Object { $done[$_.Trim()] = 1 }
+    $lists = @(Get-ChildItem $logs -Filter "*.collected.txt" | Where-Object { -not $done.ContainsKey($_.Name) })
+    if ($lists.Count -eq 0) { Write-Host "PULL OK: no new runs since last pull"; exit 0 }
+} else {
+    $l1 = foreach ($id in $ids) { "get -filemask=`"$id`_*`" `"$REMOTE/out/logs/*`" `"$logs\`"" }
+    Invoke-WinSCP $l1 "logs" | Out-Null
+    $lists = @(foreach ($id in $ids) { Get-ChildItem $logs -Filter "$id`_*.collected.txt" -ErrorAction SilentlyContinue })
+    if ($lists.Count -eq 0) { Write-Host "No collected.txt for: $($ids -join ', ')  (workflow still running, or id wrong?)"; exit 1 }
+}
 
 # ---- step 2: exact files
 $skip = if ($full) { '(^|/)raw/|\.npz$|\.filepart$' } else { '(^|/)raw/|(^|/)models/|\.(npz|npy|h5|pt|safetensors|filepart)$' }
@@ -63,7 +79,10 @@ $log2 = if ($l2) { Invoke-WinSCP $l2 "files" } else { $null }
 
 # ---- check: every wanted file exists locally
 $miss = @($want | Where-Object { -not (Test-Path (Join-Path $ROOT ($_ -replace '/', '\'))) })
-if ($miss.Count -eq 0) { Write-Host "PULL OK ($($want.Count) files)" }
+if ($miss.Count -eq 0) {
+    if ($newMode) { [IO.File]::AppendAllLines($state, [string[]]@($lists | ForEach-Object { $_.Name }), $utf8) }
+    Write-Host "PULL OK ($($want.Count) files from $($lists.Count) task(s))"
+}
 else {
     Write-Host "PULL INCOMPLETE: $($miss.Count) files missing (run again; log $log2):"
     $miss | Select-Object -First 20 | ForEach-Object { Write-Host "  $_" }

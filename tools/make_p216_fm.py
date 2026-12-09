@@ -95,10 +95,30 @@ def eval_task(inner_min, prev):
     return t
 
 
+def main_mvp(ext_min=40, eval_min=60):
+    """pvb-p216-mvp（12-09 补做）：MVPFormer 4 个版本对 > 128 通道的 9 个 run 分块前向（encoders.py MVPFormerEnc.embed），
+    已有的 5 个 run 跳过；之后 eval 12 个版本全部重算（评估是确定性的，其他 8 个版本结果不变）。"""
+    MVP = "mvpformer_s,mvpformer_s-rand,mvpformer_m,mvpformer_m-rand"
+    tasks = ext_task("mvp", "env2", MVP, ext_min, []) + eval_task(eval_min, ["mvp"])
+    wall = ext_min + 20 + eval_min + 15
+    head = ("# pvb-p216-mvp：P216 补做 MVPFormer（> 128 通道分块前向）+ 评估。由 tools/make_p216_fm.py --mvp 生成（2026-12-09），不要手改\n"
+            f"# 墙钟上限 {wall} min；预计提取 ≈ 20 min、eval ≈ 5 min，约 ¥6\n"
+            "# 核对：mvp 的 SUMMARY err=0、new=9、skip=5；eval 表征 12 × 14 = 168，B0 / B0+B2 / B3 中位 0.209 / 0.436 / 0.513\n")
+    out = (head + "workflow:\n  name: pvb-p216-mvp\n" + RES.format(storage="200Gi") + "  tasks:\n" + tasks
+           + f"  timeout:\n    exec_timeout: {wall}m\n")
+    assert "ds004080" not in out.replace("P206_extract_d5", ""), "还有 ds004080 的路径"
+    assert out.count(f"--config {CFG}") == 2
+    (WF / "pvb-p216-mvp.yaml").write_text(out, encoding="utf-8", newline="\n")
+    print("ok workflows/pvb-p216-mvp.yaml wall", wall)
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--mvp", action="store_true", help="生成补做 MVPFormer 的 pvb-p216-mvp.yaml")
     ap.add_argument("--minutes", default="45,100,100,80,60,60", help="各任务计算的外层 timeout（分钟）：fast,chronos,chronosr,moment,relay,eval")
     a = ap.parse_args()
+    if a.mvp:
+        return main_mvp()
     mf, mc, mcr, mm, mr, me = (int(x) for x in a.minutes.split(","))
     # 两条线并行（同一时刻最多拷 2 份 Mayo 转换数据 ≈ 2 × 70 GiB；12-02 出事的是 4 × 269 GiB）：
     #   A：fast → chronos      B：chronosr → moment      两条线都结束 → relay（env2 的 10 版本，跳过已完成）→ eval

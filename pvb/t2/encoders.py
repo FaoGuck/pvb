@@ -360,12 +360,16 @@ class MVPFormerEnc(Encoder):
         self.m, self.n_reset = load_braindecode(MVPFormer, path, device, random_init, seed)
 
     def embed(self, x, ctx):
-        if len(x) > self.max_ch:
-            raise ValueError(f"通道数 {len(x)} > 模型上限 {self.max_ch}")
+        """通道数 ≤ 128：整体一次前向（D5 全部如此）。> 128（P216 Mayo 的 9 个 run，2026-12-09 补做）：按 channels.tsv 顺序
+        切成 k = ceil(C / 128) 个尽量等长的连续块，各自前向再拼回——跨通道注意力只在块内，是对锁定读法的偏离，docs/17 第 9 节。"""
         t = self.torch
-        with t.no_grad():
-            f = self.m(t.from_numpy(np.ascontiguousarray(x[None], np.float32)).to(self.dev), return_features=True)
-        return f["tokens"][0].mean(dim=1).float().cpu().numpy()        # (C, D)
+        k = -(-len(x) // self.max_ch)
+        out = []
+        for blk in np.array_split(np.arange(len(x)), k):
+            with t.no_grad():
+                f = self.m(t.from_numpy(np.ascontiguousarray(x[blk][None], np.float32)).to(self.dev), return_features=True)
+            out.append(f["tokens"][0].mean(dim=1).float().cpu().numpy())   # (块内 C, D)
+        return np.concatenate(out, 0)                                       # (C, D)
 
     @property
     def n_layers(self):

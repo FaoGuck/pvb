@@ -19,7 +19,7 @@ from pathlib import Path
 import yaml
 
 CODE = Path(os.environ["PRJ_CODE"])
-CFG = "configs/datasets/p_d5_ds004080.yaml"
+CFG = "configs/datasets/p_d5_ds004080.yaml"   # 默认；P216 用 --config 换成 p_p216_mayo.yaml
 
 
 def run(step: str, args: list[str]) -> int:
@@ -34,8 +34,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", choices=["raw", "base"], required=True)
     ap.add_argument("--procs", type=int, default=8)
+    ap.add_argument("--config", default=CFG, help="P216（2026-12-09）：Mayo 用 configs/datasets/p_p216_mayo.yaml")
     a = ap.parse_args()
-    cfg = yaml.safe_load(open(CODE / CFG, encoding="utf-8"))
+    cfg = yaml.safe_load(open(CODE / a.config, encoding="utf-8"))
     data = Path(os.environ["PRJ_DATA"])
     if a.stage == "raw":
         subs = sorted(p.name for p in (data / cfg["raw_dir"]).glob("sub-*") if p.is_dir())
@@ -46,13 +47,13 @@ def main():
         subs = sorted(p.name[: -len("_labels.parquet")] for p in (data / cfg["labels_dir"]).glob("sub-*_labels.parquet"))
         steps = [("scripts/p205_baselines.py", ["--procs", str(a.procs)]),
                  ("scripts/p205b_amplitude.py", ["--procs", str(a.procs)])]
-    gate = set(cfg["subjects_gate"])
+    gate = set(cfg.get("subjects_gate") or [])
     print(f"[P2FULL] stage={a.stage} 患者 {len(subs)} 名（含闸门 {len(gate & set(subs))} / {len(gate)}）：{subs[0]} … {subs[-1]}", flush=True)
     if not subs:
         print("SUMMARY_P2FULL stage=%s subjects=0 FAIL" % a.stage); return
     rcs = {}
     for step, extra in steps:
-        rcs[Path(step).stem] = run(step, ["--config", CFG, "--subjects", ",".join(subs)] + extra)
+        rcs[Path(step).stem] = run(step, ["--config", a.config, "--subjects", ",".join(subs)] + extra)
     print("SUMMARY_P2FULL stage=%s subjects=%d " % (a.stage, len(subs)) + " ".join(f"{k}=rc{v}" for k, v in rcs.items()))
 
 

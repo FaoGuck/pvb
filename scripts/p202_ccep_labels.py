@@ -66,6 +66,10 @@ def process_run(events_tsv: str, cfg: dict, root: str, out_dir: str) -> tuple[di
     tt_post = tt[w_post]
     stim_rows = []
     st = meta.stim
+    # P216（00 第 14 节 2026-12-09 锁定）：事件有 status 列时（Mayo），status 不是 good 的刺激不进 N1 平均；
+    # 它们仍是脉冲，观测段（P204）照样以它们为界。D5 的事件没有 status 列，不受影响
+    if "status" in st.columns:
+        st = st[st["status"].astype(str) == "good"]
     rows, skipped = [], {"few_trials": 0, "stim_el_bad": 0}
     A, O, E, P, NT = [], [], [], [], []
     for pair, g in st.groupby("pair", sort=True):

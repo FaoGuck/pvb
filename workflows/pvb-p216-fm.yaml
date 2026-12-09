@@ -1,9 +1,10 @@
 # pvb-p216-fm：P216 Mayo 外部复验的 P206 提取（12 个版本）+ 评估。由 tools/make_p216_fm.py 生成（2026-12-09），不要手改
 # 与 D5 的 P206 D 同一读法与预测头（p206_extract.py / p206_eval.py，只加 --config p_p216_mayo.yaml）；PRJ_DATA = data/p216、PRJ_OUT = out/p216
-# 6 个任务串联：fast（8 版本）→ chronos → chronosr → moment（2 版本）→ relay（env2 的 10 版本，跳过已完成）→ eval
-# 外层 timeout（min）：60,100,100,80,60,60；上限 575 min × 4 卡 × ¥2.8 ≈ ¥107
-# 核对：每个提取任务 fm_in 行与 SUMMARY exp=P206_extract_d5 … err=0；eval 的 data_in 行“表征 12 × run 数”；
-#       SUMMARY 中可评估患者数与 prep 的 P205b 一致；B0 / B0+B2 / B3 的中位应与 P205b 的数字一致（交叉核对）
+# 两条线并行：A = fast（8 版本）→ chronos；B = chronosr → moment（2 版本）；都结束 → relay（env2 的 10 版本，跳过已完成）→ eval
+# 估计（D5 实测吞吐 × Mayo ≈ 2.0 M 通道段 ≈ 0.49 × D5）：fast 0.3 h、chronos / chronosr 各 1.2 h、moment 0.4 h（4 卡）
+# 外层 timeout（min）：45,100,100,80,60,60；墙钟上限 375 min；卡时上限 560 min × 4 卡 × ¥2.8 ≈ ¥105
+# 核对：每个提取任务 fm_in 行与 SUMMARY exp=P206_extract_d5 … err=0；eval 的 data_in 行“表征 12 × 14 = 168”；
+#       可评估患者 11（题 B）；B0 / B0+B2 / B3 的中位应与 P205b 一致（0.209 / 0.436 / 0.513）
 workflow:
   name: pvb-p216-fm
   resources:
@@ -70,7 +71,7 @@ workflow:
         touch $ROOT/.start_marker; sleep 1
         if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
           cd $PRJ_CODE
-          PYTHONPATH=$PRJ_CODE timeout 60m $PY $PRJ_STEP $PRJ_ARGS
+          PYTHONPATH=$PRJ_CODE timeout 45m $PY $PRJ_STEP $PRJ_ARGS
           RC=$?
         fi
         # 5. 收集
@@ -170,7 +171,7 @@ workflow:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/models/
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/raw/p216_mayo/   # prep 转换后的 BrainVision（≈ 75 GiB，内网）
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/t2/d5/   # prep 的产出 + 已回传的表征（跳过用）
-    - task: fast             # 上一个任务结束、回传之后才开始（同一时刻只拷一份 Mayo 数据）
+    - task: fast             # 这个任务结束、回传之后才开始
     outputs:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
   - name: chronosr
@@ -250,7 +251,6 @@ workflow:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/models/
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/raw/p216_mayo/   # prep 转换后的 BrainVision（≈ 75 GiB，内网）
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/t2/d5/   # prep 的产出 + 已回传的表征（跳过用）
-    - task: chronos             # 上一个任务结束、回传之后才开始（同一时刻只拷一份 Mayo 数据）
     outputs:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
   - name: moment
@@ -330,7 +330,7 @@ workflow:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/models/
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/raw/p216_mayo/   # prep 转换后的 BrainVision（≈ 75 GiB，内网）
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/t2/d5/   # prep 的产出 + 已回传的表征（跳过用）
-    - task: chronosr             # 上一个任务结束、回传之后才开始（同一时刻只拷一份 Mayo 数据）
+    - task: chronosr             # 这个任务结束、回传之后才开始
     outputs:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
   - name: relay
@@ -410,7 +410,8 @@ workflow:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/models/
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/raw/p216_mayo/   # prep 转换后的 BrainVision（≈ 75 GiB，内网）
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/t2/d5/   # prep 的产出 + 已回传的表征（跳过用）
-    - task: moment             # 上一个任务结束、回传之后才开始（同一时刻只拷一份 Mayo 数据）
+    - task: chronos             # 这个任务结束、回传之后才开始
+    - task: moment             # 这个任务结束、回传之后才开始
     outputs:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
   - name: eval
@@ -484,4 +485,4 @@ workflow:
     outputs:
     - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
   timeout:
-    exec_timeout: 575m
+    exec_timeout: 375m

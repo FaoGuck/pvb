@@ -98,6 +98,8 @@ def main():
     log = runs.Log(d)
     rows = []
     for s in subs:
+        if not (lab_dir / f"{s}_labels.parquet").exists():      # 2026-12-09 P216：整段置 0 排除后没有 run 的患者（CAR01/03/04）
+            log(f"SKIP {s}：没有标签长表（没有可用的 run）"); continue
         lab = pd.read_parquet(lab_dir / f"{s}_labels.parquet")
         need = {"winmin_odd_uv", "winmin_even_uv", "n1_detected_odd", "n1_detected_even"}
         if not need <= set(lab.columns):

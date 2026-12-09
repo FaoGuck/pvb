@@ -73,7 +73,7 @@ def ext_task(task, env, models, inner_min, prev):
         "$(du -shL $RAW | cut -f1)；models: $(ls $PRJ_DATA/models | tr '\\n' ' ')\"\n") + t[b:]
     a = t.index("    - url: " + B + "/pvb/data/raw/ds004080/sub-ccepAgeUMCU01/\n")
     b = t.index("    outputs:\n")
-    dep = f"    - task: {prev}             # 上一个任务结束、回传之后才开始（同一时刻只拷一份 Mayo 数据）\n" if prev else ""
+    dep = "".join(f"    - task: {d}             # 这个任务结束、回传之后才开始\n" for d in prev)
     t = t[:a] + (f"    - url: {B}/pvb/data/p216/raw/p216_mayo/   # prep 转换后的 BrainVision（≈ 75 GiB，内网）\n"
                  f"    - url: {B}/pvb/data/p216/t2/d5/   # prep 的产出 + 已回传的表征（跳过用）\n" + dep) + t[b:]
     t = rep(t, "    - url: " + B + "/pvb/env/pvb-env-2/\n", f"    - url: {B}/{url}\n")
@@ -90,39 +90,42 @@ def eval_task(inner_min, prev):
     for k in ("OMP", "MKL", "OPENBLAS"):
         t = rep(t, f'      {k}_NUM_THREADS: "8"', f'      {k}_NUM_THREADS: "1"')
     t = rep(t, f"    - url: {B}/pvb/data/t2/d5/\n", f"    - url: {B}/pvb/data/p216/t2/d5/   # 标签、观测段 + 前面任务回传的表征\n")
-    t = rep(t, "    - task: extract\n", f"    - task: {prev}\n")
+    t = rep(t, "    - task: extract\n", "".join(f"    - task: {d}\n" for d in prev))
     t = rep(t, "timeout 100m $PY", f"timeout {inner_min}m $PY")
     return t
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--minutes", default="60,100,100,80,60,60", help="各任务计算的外层 timeout（分钟）：fast,chronos,chronosr,moment,relay,eval")
+    ap.add_argument("--minutes", default="45,100,100,80,60,60", help="各任务计算的外层 timeout（分钟）：fast,chronos,chronosr,moment,relay,eval")
     a = ap.parse_args()
     mf, mc, mcr, mm, mr, me = (int(x) for x in a.minutes.split(","))
-    steps = [("fast", "env2", FAST, mf), ("chronos", "env2", "chronos", mc), ("chronosr", "env2", "chronos-rand", mcr),
-             ("moment", "moment", "moment,moment-rand", mm), ("relay", "env2", ENV2_ALL, mr)]
-    tasks, prev = "", ""
-    for task, env, models, m in steps:
-        tasks += ext_task(task, env, models, m, prev)
-        prev = task
-    tasks += eval_task(me, prev)
+    # 两条线并行（同一时刻最多拷 2 份 Mayo 转换数据 ≈ 2 × 70 GiB；12-02 出事的是 4 × 269 GiB）：
+    #   A：fast → chronos      B：chronosr → moment      两条线都结束 → relay（env2 的 10 版本，跳过已完成）→ eval
+    steps = [("fast", "env2", FAST, mf, []), ("chronos", "env2", "chronos", mc, ["fast"]),
+             ("chronosr", "env2", "chronos-rand", mcr, []), ("moment", "moment", "moment,moment-rand", mm, ["chronosr"]),
+             ("relay", "env2", ENV2_ALL, mr, ["chronos", "moment"])]
+    tasks = "".join(ext_task(t, env, models, m, dep) for t, env, models, m, dep in steps)
+    tasks += eval_task(me, ["relay"])
     # 每个任务 = 拷入（≈ 5–10 min）+ 计算（≤ 外层 timeout）+ 回传（≈ 5 min）
-    per_task = [m + 20 for *_, m in steps] + [me + 15]
-    total = sum(per_task)
+    per = {t: m + 20 for t, _, _, m, _ in steps}
+    per["eval"] = me + 15
+    wall = max(per["fast"] + per["chronos"], per["chronosr"] + per["moment"]) + per["relay"] + per["eval"]
+    total = sum(per.values())
     head = ("# pvb-p216-fm：P216 Mayo 外部复验的 P206 提取（12 个版本）+ 评估。由 tools/make_p216_fm.py 生成（2026-12-09），不要手改\n"
             "# 与 D5 的 P206 D 同一读法与预测头（p206_extract.py / p206_eval.py，只加 --config p_p216_mayo.yaml）；PRJ_DATA = data/p216、PRJ_OUT = out/p216\n"
-            "# 6 个任务串联：fast（8 版本）→ chronos → chronosr → moment（2 版本）→ relay（env2 的 10 版本，跳过已完成）→ eval\n"
-            f"# 外层 timeout（min）：{a.minutes}；上限 {total} min × 4 卡 × ¥2.8 ≈ ¥{total / 60 * 4 * 2.8:.0f}\n"
-            "# 核对：每个提取任务 fm_in 行与 SUMMARY exp=P206_extract_d5 … err=0；eval 的 data_in 行“表征 12 × run 数”；\n"
-            "#       SUMMARY 中可评估患者数与 prep 的 P205b 一致；B0 / B0+B2 / B3 的中位应与 P205b 的数字一致（交叉核对）\n")
+            "# 两条线并行：A = fast（8 版本）→ chronos；B = chronosr → moment（2 版本）；都结束 → relay（env2 的 10 版本，跳过已完成）→ eval\n"
+            "# 估计（D5 实测吞吐 × Mayo ≈ 2.0 M 通道段 ≈ 0.49 × D5）：fast 0.3 h、chronos / chronosr 各 1.2 h、moment 0.4 h（4 卡）\n"
+            f"# 外层 timeout（min）：{a.minutes}；墙钟上限 {wall} min；卡时上限 {total} min × 4 卡 × ¥2.8 ≈ ¥{total / 60 * 4 * 2.8:.0f}\n"
+            "# 核对：每个提取任务 fm_in 行与 SUMMARY exp=P206_extract_d5 … err=0；eval 的 data_in 行“表征 12 × 14 = 168”；\n"
+            "#       可评估患者 11（题 B）；B0 / B0+B2 / B3 的中位应与 P205b 一致（0.209 / 0.436 / 0.513）\n")
     body = ("workflow:\n  name: pvb-p216-fm\n" + RES.format(storage="200Gi") + "  tasks:\n" + tasks
-            + f"  timeout:\n    exec_timeout: {total}m\n")
+            + f"  timeout:\n    exec_timeout: {wall}m\n")
     out = head + body
     assert "ds004080" not in out.replace("P206_extract_d5", ""), "还有 ds004080 的路径"
     assert out.count(f"--config {CFG}") == 6
     (WF / "pvb-p216-fm.yaml").write_text(out, encoding="utf-8", newline="\n")
-    print("ok workflows/pvb-p216-fm.yaml", per_task, total)
+    print("ok workflows/pvb-p216-fm.yaml", per, "wall", wall, "total", total)
 
 
 if __name__ == "__main__":

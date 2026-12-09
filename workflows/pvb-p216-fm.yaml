@@ -1,0 +1,487 @@
+# pvb-p216-fm：P216 Mayo 外部复验的 P206 提取（12 个版本）+ 评估。由 tools/make_p216_fm.py 生成（2026-12-09），不要手改
+# 与 D5 的 P206 D 同一读法与预测头（p206_extract.py / p206_eval.py，只加 --config p_p216_mayo.yaml）；PRJ_DATA = data/p216、PRJ_OUT = out/p216
+# 6 个任务串联：fast（8 版本）→ chronos → chronosr → moment（2 版本）→ relay（env2 的 10 版本，跳过已完成）→ eval
+# 外层 timeout（min）：60,100,100,80,60,60；上限 575 min × 4 卡 × ¥2.8 ≈ ¥107
+# 核对：每个提取任务 fm_in 行与 SUMMARY exp=P206_extract_d5 … err=0；eval 的 data_in 行“表征 12 × run 数”；
+#       SUMMARY 中可评估患者数与 prep 的 P205b 一致；B0 / B0+B2 / B3 的中位应与 P205b 的数字一致（交叉核对）
+workflow:
+  name: pvb-p216-fm
+  resources:
+    default:
+      gpu: 4
+      cpu: 60
+      memory: 360Gi
+      storage: 200Gi
+      platform: l20
+  tasks:
+  - name: fast
+    image: nvcr.io/nvidia/pytorch:24.10-py3
+    command: ["/bin/bash"]
+    args: ["/tmp/entry.sh"]
+    environment:
+      PRJ_STEP: scripts/p206_extract.py
+      PRJ_ARGS: "--config configs/datasets/p_p216_mayo.yaml --models brainbert,brainbert-rand,popt,popt-rand,mvpformer_s,mvpformer_s-rand,mvpformer_m,mvpformer_m-rand --subjects all --workers 4 --gpus 4"
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      PIP_CONFIG_FILE: /dev/null
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+    files:
+    - path: /tmp/entry.sh
+      contents: |
+        set -u
+        ROOT=/osmo/run/workspace/proj_PVB
+        export PRJ_CODE=$ROOT/pvb PRJ_DATA=$ROOT/data/p216 PRJ_OUT=$ROOT/out/p216   # P216：与 D5 分开
+        mkdir -p $ROOT/out/logs
+        export PRJ_RUN_ID={{workflow_id}}_fast
+        mkdir -p $PRJ_CODE $PRJ_DATA $PRJ_OUT/logs {{output}}
+        LOG=$PRJ_OUT/logs/$PRJ_RUN_ID.log
+        exec > >(tee -a $LOG) 2>&1
+        echo "===== PVB run $PRJ_RUN_ID  $(date '+%F %T')  host=$(hostname) ====="
+        echo "step=$PRJ_STEP args=$PRJ_ARGS"
+        ENV_OK=FAIL; CODE_OK=FAIL; DATA_OK=FAIL; RC=-1
+        # 1. 环境 pvb-env-2（A2；解压路径不能改）
+        EXPECT=030033776fc027313a22947eff6ffd27db4c3449664de067c35f7717e19a4df3
+        GOT=$(sha256sum {{input:0}}/pvb-venv-2.tar.gz | cut -d' ' -f1)
+        if [ "$GOT" = "$EXPECT" ]; then
+          mkdir -p /osmo/run/workspace/envs && tar -xzf {{input:0}}/pvb-venv-2.tar.gz -C /osmo/run/workspace/envs && ENV_OK=OK
+        else
+          echo "venv sha256 不符: $GOT"
+        fi
+        PY=/osmo/run/workspace/envs/pvb-2/bin/python
+        # 2. 代码
+        cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK
+        GV=$PRJ_CODE/_git_version.txt
+        PRJ_GIT=$( [ -f "$GV" ] && sed -n 's/^git=\([^ ]*\).*/\1/p' "$GV" || echo nogit )
+        export PRJ_GIT=${PRJ_GIT:-nogit}
+        echo "code: git=$PRJ_GIT"
+        # 3. 数据：权重（软链接，encoders.py 会解析成真实目录）、5 名闸门患者的原始数据
+        mkdir -p $PRJ_DATA/models && cp -as {{input:2}}/. $PRJ_DATA/models/
+        RAW=$PRJ_DATA/raw/p216_mayo
+        mkdir -p $RAW && cp -as {{input:3}}/. $RAW/ && DATA_OK=OK
+        # prep 的产出（标签、观测段、坐标）+ 已回传的表征 fm/ → 已完成的 run 跳过
+        T2=$PRJ_DATA/t2/d5
+        mkdir -p $T2 && cp -as {{input:4}}/. $T2/
+        FM=$T2/fm
+        for m in $(echo "$PRJ_ARGS" | sed -n 's/.*--models \([^ ]*\).*/\1/p' | tr ',' ' '); do echo "fm_in: $m 已有 $(find -L $FM/$m -name '*_emb.npz' 2>/dev/null | wc -l) 个 run"; done
+        echo "data_in: $(ls -d $RAW/sub-* | wc -l) 名患者，$(find -L $RAW -name '*_events.tsv' | wc -l) 个 run，$(du -shL $RAW | cut -f1)；models: $(ls $PRJ_DATA/models | tr '\n' ' ')"
+        nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+        # 4. 运行（外面再套一层 timeout：超时被杀什么都不回传，这样至少能回传已完成的 run）
+        touch $ROOT/.start_marker; sleep 1
+        if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
+          cd $PRJ_CODE
+          PYTHONPATH=$PRJ_CODE timeout 60m $PY $PRJ_STEP $PRJ_ARGS
+          RC=$?
+        fi
+        # 5. 收集
+        cd $ROOT
+        { echo "run_id=$PRJ_RUN_ID"; echo "step=$PRJ_STEP $PRJ_ARGS"; echo "git=$PRJ_GIT"; echo "rc=$RC"; echo "finished=$(date '+%F %T')"; } > out/logs/$PRJ_RUN_ID.meta.txt
+        echo "--- 回传文件"
+        find data out -type f -newer .start_marker -not -path "*/__pycache__/*" -not -name "*.tmp.npz" > /tmp/collected.txt 2>/dev/null
+        head -30 /tmp/collected.txt
+        echo "共 $(wc -l < /tmp/collected.txt) 个，$(cat /tmp/collected.txt | xargs -r -d '\n' du -ch 2>/dev/null | tail -1 | cut -f1)"
+        cp /tmp/collected.txt out/logs/$PRJ_RUN_ID.collected.txt && echo out/logs/$PRJ_RUN_ID.collected.txt >> /tmp/collected.txt
+        echo "SUMMARY env=$ENV_OK code=$CODE_OK data=$DATA_OK rc=$RC git=$PRJ_GIT"
+        sleep 2
+        xargs -a /tmp/collected.txt -r -d '\n' cp --parents -t {{output}}
+        exit 0
+    inputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/env/pvb-env-2/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/pvb/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/models/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/raw/p216_mayo/   # prep 转换后的 BrainVision（≈ 75 GiB，内网）
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/t2/d5/   # prep 的产出 + 已回传的表征（跳过用）
+    outputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
+  - name: chronos
+    image: nvcr.io/nvidia/pytorch:24.10-py3
+    command: ["/bin/bash"]
+    args: ["/tmp/entry.sh"]
+    environment:
+      PRJ_STEP: scripts/p206_extract.py
+      PRJ_ARGS: "--config configs/datasets/p_p216_mayo.yaml --models chronos --subjects all --workers 4 --gpus 4"
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      PIP_CONFIG_FILE: /dev/null
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+    files:
+    - path: /tmp/entry.sh
+      contents: |
+        set -u
+        ROOT=/osmo/run/workspace/proj_PVB
+        export PRJ_CODE=$ROOT/pvb PRJ_DATA=$ROOT/data/p216 PRJ_OUT=$ROOT/out/p216   # P216：与 D5 分开
+        mkdir -p $ROOT/out/logs
+        export PRJ_RUN_ID={{workflow_id}}_chronos
+        mkdir -p $PRJ_CODE $PRJ_DATA $PRJ_OUT/logs {{output}}
+        LOG=$PRJ_OUT/logs/$PRJ_RUN_ID.log
+        exec > >(tee -a $LOG) 2>&1
+        echo "===== PVB run $PRJ_RUN_ID  $(date '+%F %T')  host=$(hostname) ====="
+        echo "step=$PRJ_STEP args=$PRJ_ARGS"
+        ENV_OK=FAIL; CODE_OK=FAIL; DATA_OK=FAIL; RC=-1
+        # 1. 环境 pvb-env-2（A2；解压路径不能改）
+        EXPECT=030033776fc027313a22947eff6ffd27db4c3449664de067c35f7717e19a4df3
+        GOT=$(sha256sum {{input:0}}/pvb-venv-2.tar.gz | cut -d' ' -f1)
+        if [ "$GOT" = "$EXPECT" ]; then
+          mkdir -p /osmo/run/workspace/envs && tar -xzf {{input:0}}/pvb-venv-2.tar.gz -C /osmo/run/workspace/envs && ENV_OK=OK
+        else
+          echo "venv sha256 不符: $GOT"
+        fi
+        PY=/osmo/run/workspace/envs/pvb-2/bin/python
+        # 2. 代码
+        cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK
+        GV=$PRJ_CODE/_git_version.txt
+        PRJ_GIT=$( [ -f "$GV" ] && sed -n 's/^git=\([^ ]*\).*/\1/p' "$GV" || echo nogit )
+        export PRJ_GIT=${PRJ_GIT:-nogit}
+        echo "code: git=$PRJ_GIT"
+        # 3. 数据：权重（软链接，encoders.py 会解析成真实目录）、5 名闸门患者的原始数据
+        mkdir -p $PRJ_DATA/models && cp -as {{input:2}}/. $PRJ_DATA/models/
+        RAW=$PRJ_DATA/raw/p216_mayo
+        mkdir -p $RAW && cp -as {{input:3}}/. $RAW/ && DATA_OK=OK
+        # prep 的产出（标签、观测段、坐标）+ 已回传的表征 fm/ → 已完成的 run 跳过
+        T2=$PRJ_DATA/t2/d5
+        mkdir -p $T2 && cp -as {{input:4}}/. $T2/
+        FM=$T2/fm
+        for m in $(echo "$PRJ_ARGS" | sed -n 's/.*--models \([^ ]*\).*/\1/p' | tr ',' ' '); do echo "fm_in: $m 已有 $(find -L $FM/$m -name '*_emb.npz' 2>/dev/null | wc -l) 个 run"; done
+        echo "data_in: $(ls -d $RAW/sub-* | wc -l) 名患者，$(find -L $RAW -name '*_events.tsv' | wc -l) 个 run，$(du -shL $RAW | cut -f1)；models: $(ls $PRJ_DATA/models | tr '\n' ' ')"
+        nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+        # 4. 运行（外面再套一层 timeout：超时被杀什么都不回传，这样至少能回传已完成的 run）
+        touch $ROOT/.start_marker; sleep 1
+        if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
+          cd $PRJ_CODE
+          PYTHONPATH=$PRJ_CODE timeout 100m $PY $PRJ_STEP $PRJ_ARGS
+          RC=$?
+        fi
+        # 5. 收集
+        cd $ROOT
+        { echo "run_id=$PRJ_RUN_ID"; echo "step=$PRJ_STEP $PRJ_ARGS"; echo "git=$PRJ_GIT"; echo "rc=$RC"; echo "finished=$(date '+%F %T')"; } > out/logs/$PRJ_RUN_ID.meta.txt
+        echo "--- 回传文件"
+        find data out -type f -newer .start_marker -not -path "*/__pycache__/*" -not -name "*.tmp.npz" > /tmp/collected.txt 2>/dev/null
+        head -30 /tmp/collected.txt
+        echo "共 $(wc -l < /tmp/collected.txt) 个，$(cat /tmp/collected.txt | xargs -r -d '\n' du -ch 2>/dev/null | tail -1 | cut -f1)"
+        cp /tmp/collected.txt out/logs/$PRJ_RUN_ID.collected.txt && echo out/logs/$PRJ_RUN_ID.collected.txt >> /tmp/collected.txt
+        echo "SUMMARY env=$ENV_OK code=$CODE_OK data=$DATA_OK rc=$RC git=$PRJ_GIT"
+        sleep 2
+        xargs -a /tmp/collected.txt -r -d '\n' cp --parents -t {{output}}
+        exit 0
+    inputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/env/pvb-env-2/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/pvb/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/models/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/raw/p216_mayo/   # prep 转换后的 BrainVision（≈ 75 GiB，内网）
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/t2/d5/   # prep 的产出 + 已回传的表征（跳过用）
+    - task: fast             # 上一个任务结束、回传之后才开始（同一时刻只拷一份 Mayo 数据）
+    outputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
+  - name: chronosr
+    image: nvcr.io/nvidia/pytorch:24.10-py3
+    command: ["/bin/bash"]
+    args: ["/tmp/entry.sh"]
+    environment:
+      PRJ_STEP: scripts/p206_extract.py
+      PRJ_ARGS: "--config configs/datasets/p_p216_mayo.yaml --models chronos-rand --subjects all --workers 4 --gpus 4"
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      PIP_CONFIG_FILE: /dev/null
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+    files:
+    - path: /tmp/entry.sh
+      contents: |
+        set -u
+        ROOT=/osmo/run/workspace/proj_PVB
+        export PRJ_CODE=$ROOT/pvb PRJ_DATA=$ROOT/data/p216 PRJ_OUT=$ROOT/out/p216   # P216：与 D5 分开
+        mkdir -p $ROOT/out/logs
+        export PRJ_RUN_ID={{workflow_id}}_chronosr
+        mkdir -p $PRJ_CODE $PRJ_DATA $PRJ_OUT/logs {{output}}
+        LOG=$PRJ_OUT/logs/$PRJ_RUN_ID.log
+        exec > >(tee -a $LOG) 2>&1
+        echo "===== PVB run $PRJ_RUN_ID  $(date '+%F %T')  host=$(hostname) ====="
+        echo "step=$PRJ_STEP args=$PRJ_ARGS"
+        ENV_OK=FAIL; CODE_OK=FAIL; DATA_OK=FAIL; RC=-1
+        # 1. 环境 pvb-env-2（A2；解压路径不能改）
+        EXPECT=030033776fc027313a22947eff6ffd27db4c3449664de067c35f7717e19a4df3
+        GOT=$(sha256sum {{input:0}}/pvb-venv-2.tar.gz | cut -d' ' -f1)
+        if [ "$GOT" = "$EXPECT" ]; then
+          mkdir -p /osmo/run/workspace/envs && tar -xzf {{input:0}}/pvb-venv-2.tar.gz -C /osmo/run/workspace/envs && ENV_OK=OK
+        else
+          echo "venv sha256 不符: $GOT"
+        fi
+        PY=/osmo/run/workspace/envs/pvb-2/bin/python
+        # 2. 代码
+        cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK
+        GV=$PRJ_CODE/_git_version.txt
+        PRJ_GIT=$( [ -f "$GV" ] && sed -n 's/^git=\([^ ]*\).*/\1/p' "$GV" || echo nogit )
+        export PRJ_GIT=${PRJ_GIT:-nogit}
+        echo "code: git=$PRJ_GIT"
+        # 3. 数据：权重（软链接，encoders.py 会解析成真实目录）、5 名闸门患者的原始数据
+        mkdir -p $PRJ_DATA/models && cp -as {{input:2}}/. $PRJ_DATA/models/
+        RAW=$PRJ_DATA/raw/p216_mayo
+        mkdir -p $RAW && cp -as {{input:3}}/. $RAW/ && DATA_OK=OK
+        # prep 的产出（标签、观测段、坐标）+ 已回传的表征 fm/ → 已完成的 run 跳过
+        T2=$PRJ_DATA/t2/d5
+        mkdir -p $T2 && cp -as {{input:4}}/. $T2/
+        FM=$T2/fm
+        for m in $(echo "$PRJ_ARGS" | sed -n 's/.*--models \([^ ]*\).*/\1/p' | tr ',' ' '); do echo "fm_in: $m 已有 $(find -L $FM/$m -name '*_emb.npz' 2>/dev/null | wc -l) 个 run"; done
+        echo "data_in: $(ls -d $RAW/sub-* | wc -l) 名患者，$(find -L $RAW -name '*_events.tsv' | wc -l) 个 run，$(du -shL $RAW | cut -f1)；models: $(ls $PRJ_DATA/models | tr '\n' ' ')"
+        nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+        # 4. 运行（外面再套一层 timeout：超时被杀什么都不回传，这样至少能回传已完成的 run）
+        touch $ROOT/.start_marker; sleep 1
+        if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
+          cd $PRJ_CODE
+          PYTHONPATH=$PRJ_CODE timeout 100m $PY $PRJ_STEP $PRJ_ARGS
+          RC=$?
+        fi
+        # 5. 收集
+        cd $ROOT
+        { echo "run_id=$PRJ_RUN_ID"; echo "step=$PRJ_STEP $PRJ_ARGS"; echo "git=$PRJ_GIT"; echo "rc=$RC"; echo "finished=$(date '+%F %T')"; } > out/logs/$PRJ_RUN_ID.meta.txt
+        echo "--- 回传文件"
+        find data out -type f -newer .start_marker -not -path "*/__pycache__/*" -not -name "*.tmp.npz" > /tmp/collected.txt 2>/dev/null
+        head -30 /tmp/collected.txt
+        echo "共 $(wc -l < /tmp/collected.txt) 个，$(cat /tmp/collected.txt | xargs -r -d '\n' du -ch 2>/dev/null | tail -1 | cut -f1)"
+        cp /tmp/collected.txt out/logs/$PRJ_RUN_ID.collected.txt && echo out/logs/$PRJ_RUN_ID.collected.txt >> /tmp/collected.txt
+        echo "SUMMARY env=$ENV_OK code=$CODE_OK data=$DATA_OK rc=$RC git=$PRJ_GIT"
+        sleep 2
+        xargs -a /tmp/collected.txt -r -d '\n' cp --parents -t {{output}}
+        exit 0
+    inputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/env/pvb-env-2/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/pvb/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/models/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/raw/p216_mayo/   # prep 转换后的 BrainVision（≈ 75 GiB，内网）
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/t2/d5/   # prep 的产出 + 已回传的表征（跳过用）
+    - task: chronos             # 上一个任务结束、回传之后才开始（同一时刻只拷一份 Mayo 数据）
+    outputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
+  - name: moment
+    image: nvcr.io/nvidia/pytorch:24.10-py3
+    command: ["/bin/bash"]
+    args: ["/tmp/entry.sh"]
+    environment:
+      PRJ_STEP: scripts/p206_extract.py
+      PRJ_ARGS: "--config configs/datasets/p_p216_mayo.yaml --models moment,moment-rand --subjects all --workers 4 --gpus 4"
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      PIP_CONFIG_FILE: /dev/null
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+    files:
+    - path: /tmp/entry.sh
+      contents: |
+        set -u
+        ROOT=/osmo/run/workspace/proj_PVB
+        export PRJ_CODE=$ROOT/pvb PRJ_DATA=$ROOT/data/p216 PRJ_OUT=$ROOT/out/p216   # P216：与 D5 分开
+        mkdir -p $ROOT/out/logs
+        export PRJ_RUN_ID={{workflow_id}}_moment
+        mkdir -p $PRJ_CODE $PRJ_DATA $PRJ_OUT/logs {{output}}
+        LOG=$PRJ_OUT/logs/$PRJ_RUN_ID.log
+        exec > >(tee -a $LOG) 2>&1
+        echo "===== PVB run $PRJ_RUN_ID  $(date '+%F %T')  host=$(hostname) ====="
+        echo "step=$PRJ_STEP args=$PRJ_ARGS"
+        ENV_OK=FAIL; CODE_OK=FAIL; DATA_OK=FAIL; RC=-1
+        # 1. 环境 pvb-env-2（A2；解压路径不能改）
+        EXPECT=bd7c876d547902b8e71fd12efafcd8936ccaff2f10d3672a8eff34578e602b8e
+        GOT=$(sha256sum {{input:0}}/pvb-venv-moment-1.tar.gz | cut -d' ' -f1)
+        if [ "$GOT" = "$EXPECT" ]; then
+          mkdir -p /osmo/run/workspace/envs && tar -xzf {{input:0}}/pvb-venv-moment-1.tar.gz -C /osmo/run/workspace/envs && ENV_OK=OK
+        else
+          echo "venv sha256 不符: $GOT"
+        fi
+        PY=/osmo/run/workspace/envs/pvb-moment/bin/python
+        # 2. 代码
+        cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK
+        GV=$PRJ_CODE/_git_version.txt
+        PRJ_GIT=$( [ -f "$GV" ] && sed -n 's/^git=\([^ ]*\).*/\1/p' "$GV" || echo nogit )
+        export PRJ_GIT=${PRJ_GIT:-nogit}
+        echo "code: git=$PRJ_GIT"
+        # 3. 数据：权重（软链接，encoders.py 会解析成真实目录）、5 名闸门患者的原始数据
+        mkdir -p $PRJ_DATA/models && cp -as {{input:2}}/. $PRJ_DATA/models/
+        RAW=$PRJ_DATA/raw/p216_mayo
+        mkdir -p $RAW && cp -as {{input:3}}/. $RAW/ && DATA_OK=OK
+        # prep 的产出（标签、观测段、坐标）+ 已回传的表征 fm/ → 已完成的 run 跳过
+        T2=$PRJ_DATA/t2/d5
+        mkdir -p $T2 && cp -as {{input:4}}/. $T2/
+        FM=$T2/fm
+        for m in $(echo "$PRJ_ARGS" | sed -n 's/.*--models \([^ ]*\).*/\1/p' | tr ',' ' '); do echo "fm_in: $m 已有 $(find -L $FM/$m -name '*_emb.npz' 2>/dev/null | wc -l) 个 run"; done
+        echo "data_in: $(ls -d $RAW/sub-* | wc -l) 名患者，$(find -L $RAW -name '*_events.tsv' | wc -l) 个 run，$(du -shL $RAW | cut -f1)；models: $(ls $PRJ_DATA/models | tr '\n' ' ')"
+        nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+        # 4. 运行（外面再套一层 timeout：超时被杀什么都不回传，这样至少能回传已完成的 run）
+        touch $ROOT/.start_marker; sleep 1
+        if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
+          cd $PRJ_CODE
+          PYTHONPATH=$PRJ_CODE timeout 80m $PY $PRJ_STEP $PRJ_ARGS
+          RC=$?
+        fi
+        # 5. 收集
+        cd $ROOT
+        { echo "run_id=$PRJ_RUN_ID"; echo "step=$PRJ_STEP $PRJ_ARGS"; echo "git=$PRJ_GIT"; echo "rc=$RC"; echo "finished=$(date '+%F %T')"; } > out/logs/$PRJ_RUN_ID.meta.txt
+        echo "--- 回传文件"
+        find data out -type f -newer .start_marker -not -path "*/__pycache__/*" -not -name "*.tmp.npz" > /tmp/collected.txt 2>/dev/null
+        head -30 /tmp/collected.txt
+        echo "共 $(wc -l < /tmp/collected.txt) 个，$(cat /tmp/collected.txt | xargs -r -d '\n' du -ch 2>/dev/null | tail -1 | cut -f1)"
+        cp /tmp/collected.txt out/logs/$PRJ_RUN_ID.collected.txt && echo out/logs/$PRJ_RUN_ID.collected.txt >> /tmp/collected.txt
+        echo "SUMMARY env=$ENV_OK code=$CODE_OK data=$DATA_OK rc=$RC git=$PRJ_GIT"
+        sleep 2
+        xargs -a /tmp/collected.txt -r -d '\n' cp --parents -t {{output}}
+        exit 0
+    inputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/env/pvb-env-moment-1/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/pvb/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/models/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/raw/p216_mayo/   # prep 转换后的 BrainVision（≈ 75 GiB，内网）
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/t2/d5/   # prep 的产出 + 已回传的表征（跳过用）
+    - task: chronosr             # 上一个任务结束、回传之后才开始（同一时刻只拷一份 Mayo 数据）
+    outputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
+  - name: relay
+    image: nvcr.io/nvidia/pytorch:24.10-py3
+    command: ["/bin/bash"]
+    args: ["/tmp/entry.sh"]
+    environment:
+      PRJ_STEP: scripts/p206_extract.py
+      PRJ_ARGS: "--config configs/datasets/p_p216_mayo.yaml --models brainbert,brainbert-rand,popt,popt-rand,mvpformer_s,mvpformer_s-rand,mvpformer_m,mvpformer_m-rand,chronos,chronos-rand --subjects all --workers 4 --gpus 4"
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      PIP_CONFIG_FILE: /dev/null
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+    files:
+    - path: /tmp/entry.sh
+      contents: |
+        set -u
+        ROOT=/osmo/run/workspace/proj_PVB
+        export PRJ_CODE=$ROOT/pvb PRJ_DATA=$ROOT/data/p216 PRJ_OUT=$ROOT/out/p216   # P216：与 D5 分开
+        mkdir -p $ROOT/out/logs
+        export PRJ_RUN_ID={{workflow_id}}_relay
+        mkdir -p $PRJ_CODE $PRJ_DATA $PRJ_OUT/logs {{output}}
+        LOG=$PRJ_OUT/logs/$PRJ_RUN_ID.log
+        exec > >(tee -a $LOG) 2>&1
+        echo "===== PVB run $PRJ_RUN_ID  $(date '+%F %T')  host=$(hostname) ====="
+        echo "step=$PRJ_STEP args=$PRJ_ARGS"
+        ENV_OK=FAIL; CODE_OK=FAIL; DATA_OK=FAIL; RC=-1
+        # 1. 环境 pvb-env-2（A2；解压路径不能改）
+        EXPECT=030033776fc027313a22947eff6ffd27db4c3449664de067c35f7717e19a4df3
+        GOT=$(sha256sum {{input:0}}/pvb-venv-2.tar.gz | cut -d' ' -f1)
+        if [ "$GOT" = "$EXPECT" ]; then
+          mkdir -p /osmo/run/workspace/envs && tar -xzf {{input:0}}/pvb-venv-2.tar.gz -C /osmo/run/workspace/envs && ENV_OK=OK
+        else
+          echo "venv sha256 不符: $GOT"
+        fi
+        PY=/osmo/run/workspace/envs/pvb-2/bin/python
+        # 2. 代码
+        cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK
+        GV=$PRJ_CODE/_git_version.txt
+        PRJ_GIT=$( [ -f "$GV" ] && sed -n 's/^git=\([^ ]*\).*/\1/p' "$GV" || echo nogit )
+        export PRJ_GIT=${PRJ_GIT:-nogit}
+        echo "code: git=$PRJ_GIT"
+        # 3. 数据：权重（软链接，encoders.py 会解析成真实目录）、5 名闸门患者的原始数据
+        mkdir -p $PRJ_DATA/models && cp -as {{input:2}}/. $PRJ_DATA/models/
+        RAW=$PRJ_DATA/raw/p216_mayo
+        mkdir -p $RAW && cp -as {{input:3}}/. $RAW/ && DATA_OK=OK
+        # prep 的产出（标签、观测段、坐标）+ 已回传的表征 fm/ → 已完成的 run 跳过
+        T2=$PRJ_DATA/t2/d5
+        mkdir -p $T2 && cp -as {{input:4}}/. $T2/
+        FM=$T2/fm
+        for m in $(echo "$PRJ_ARGS" | sed -n 's/.*--models \([^ ]*\).*/\1/p' | tr ',' ' '); do echo "fm_in: $m 已有 $(find -L $FM/$m -name '*_emb.npz' 2>/dev/null | wc -l) 个 run"; done
+        echo "data_in: $(ls -d $RAW/sub-* | wc -l) 名患者，$(find -L $RAW -name '*_events.tsv' | wc -l) 个 run，$(du -shL $RAW | cut -f1)；models: $(ls $PRJ_DATA/models | tr '\n' ' ')"
+        nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+        # 4. 运行（外面再套一层 timeout：超时被杀什么都不回传，这样至少能回传已完成的 run）
+        touch $ROOT/.start_marker; sleep 1
+        if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
+          cd $PRJ_CODE
+          PYTHONPATH=$PRJ_CODE timeout 60m $PY $PRJ_STEP $PRJ_ARGS
+          RC=$?
+        fi
+        # 5. 收集
+        cd $ROOT
+        { echo "run_id=$PRJ_RUN_ID"; echo "step=$PRJ_STEP $PRJ_ARGS"; echo "git=$PRJ_GIT"; echo "rc=$RC"; echo "finished=$(date '+%F %T')"; } > out/logs/$PRJ_RUN_ID.meta.txt
+        echo "--- 回传文件"
+        find data out -type f -newer .start_marker -not -path "*/__pycache__/*" -not -name "*.tmp.npz" > /tmp/collected.txt 2>/dev/null
+        head -30 /tmp/collected.txt
+        echo "共 $(wc -l < /tmp/collected.txt) 个，$(cat /tmp/collected.txt | xargs -r -d '\n' du -ch 2>/dev/null | tail -1 | cut -f1)"
+        cp /tmp/collected.txt out/logs/$PRJ_RUN_ID.collected.txt && echo out/logs/$PRJ_RUN_ID.collected.txt >> /tmp/collected.txt
+        echo "SUMMARY env=$ENV_OK code=$CODE_OK data=$DATA_OK rc=$RC git=$PRJ_GIT"
+        sleep 2
+        xargs -a /tmp/collected.txt -r -d '\n' cp --parents -t {{output}}
+        exit 0
+    inputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/env/pvb-env-2/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/pvb/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/models/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/raw/p216_mayo/   # prep 转换后的 BrainVision（≈ 75 GiB，内网）
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/t2/d5/   # prep 的产出 + 已回传的表征（跳过用）
+    - task: moment             # 上一个任务结束、回传之后才开始（同一时刻只拷一份 Mayo 数据）
+    outputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
+  - name: eval
+    image: nvcr.io/nvidia/pytorch:24.10-py3
+    command: ["/bin/bash"]
+    args: ["/tmp/entry.sh"]
+    environment:
+      PRJ_STEP: scripts/p206_eval.py
+      PRJ_ARGS: "--config configs/datasets/p_p216_mayo.yaml --models brainbert,brainbert-rand,popt,popt-rand,mvpformer_s,mvpformer_s-rand,mvpformer_m,mvpformer_m-rand,chronos,chronos-rand,moment,moment-rand --subjects all --procs 56"
+      PRJ_DATA_IN: data/p216/t2/d5
+      PIP_CONFIG_FILE: /dev/null
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    files:
+    - path: /tmp/entry.sh
+      contents: |
+        set -u
+        ROOT=/osmo/run/workspace/proj_PVB
+        export PRJ_CODE=$ROOT/pvb PRJ_DATA=$ROOT/data/p216 PRJ_OUT=$ROOT/out/p216   # P216：与 D5 分开
+        mkdir -p $ROOT/out/logs
+        export PRJ_RUN_ID={{workflow_id}}_eval
+        mkdir -p $PRJ_CODE $PRJ_DATA $PRJ_OUT/logs {{output}}
+        LOG=$PRJ_OUT/logs/$PRJ_RUN_ID.log
+        exec > >(tee -a $LOG) 2>&1
+        echo "===== PVB run $PRJ_RUN_ID  $(date '+%F %T')  host=$(hostname) ====="
+        echo "step=$PRJ_STEP args=$PRJ_ARGS data_in=$PRJ_DATA_IN"
+        ENV_OK=FAIL; CODE_OK=FAIL; DATA_OK=FAIL; RC=-1
+        # 1. 环境 s2r-env-3（只读借用；与 P205 / P205b 相同）
+        EXPECT=83d7201844ec4d886b4971c6e7a72ab7c658e642f3ca3cd5a41d196b961eb67f
+        GOT=$(sha256sum {{input:0}}/s2r-venv.tar.gz | cut -d' ' -f1)
+        if [ "$GOT" = "$EXPECT" ]; then
+          mkdir -p /osmo/run/workspace/envs && tar -xzf {{input:0}}/s2r-venv.tar.gz -C /osmo/run/workspace/envs && ENV_OK=OK
+        else
+          echo "venv sha256 不符: $GOT"
+        fi
+        PY=/osmo/run/workspace/envs/s2r/bin/python
+        # 2. 代码
+        cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK
+        GV=$PRJ_CODE/_git_version.txt
+        PRJ_GIT=$( [ -f "$GV" ] && sed -n 's/^git=\([^ ]*\).*/\1/p' "$GV" || echo nogit )
+        export PRJ_GIT=${PRJ_GIT:-nogit}
+        echo "code: git=$PRJ_GIT"
+        # 3. 数据：data/t2/d5（标签、观测累加量、extract 刚回传的表征）
+        mkdir -p "$ROOT/$PRJ_DATA_IN" && cp -as {{input:2}}/. "$ROOT/$PRJ_DATA_IN/" && DATA_OK=OK
+        echo "data_in: $(find -L "$ROOT/$PRJ_DATA_IN" -type f | wc -l) 个文件；表征 $(find -L "$ROOT/$PRJ_DATA_IN/fm" -name '*_emb.npz' 2>/dev/null | wc -l) 个"
+        # 4. 运行
+        touch $ROOT/.start_marker; sleep 1
+        if [ "$ENV_OK$CODE_OK$DATA_OK" = "OKOKOK" ]; then
+          cd $PRJ_CODE
+          PYTHONPATH=$PRJ_CODE MPLBACKEND=Agg timeout 60m $PY $PRJ_STEP $PRJ_ARGS
+          RC=$?
+        fi
+        # 5. 收集
+        cd $ROOT
+        { echo "run_id=$PRJ_RUN_ID"; echo "step=$PRJ_STEP $PRJ_ARGS"; echo "git=$PRJ_GIT"; echo "rc=$RC"; echo "finished=$(date '+%F %T')"; } > out/logs/$PRJ_RUN_ID.meta.txt
+        echo "--- 回传文件"
+        find data out -type f -newer .start_marker -not -path "*/__pycache__/*" > /tmp/collected.txt 2>/dev/null
+        head -30 /tmp/collected.txt
+        echo "共 $(wc -l < /tmp/collected.txt) 个"
+        cp /tmp/collected.txt out/logs/$PRJ_RUN_ID.collected.txt && echo out/logs/$PRJ_RUN_ID.collected.txt >> /tmp/collected.txt
+        echo "SUMMARY env=$ENV_OK code=$CODE_OK data=$DATA_OK rc=$RC git=$PRJ_GIT"
+        sleep 2
+        xargs -a /tmp/collected.txt -r -d '\n' cp --parents -t {{output}}
+        exit 0
+    inputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/s2r/env/s2r-env-3/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/pvb/
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/data/p216/t2/d5/   # 标签、观测段 + 前面任务回传的表征
+    - task: relay
+    outputs:
+    - url: s3://tenant-vww8n20rmcahx6ur-20260904-1fbu/pvb/
+  timeout:
+    exec_timeout: 575m

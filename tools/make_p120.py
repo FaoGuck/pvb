@@ -85,13 +85,60 @@ FULL = {
            ("d4_g3", "CON020 CON006 CON022"), ("d4_g4", "CON021 CON019 CON001")],
 }
 
+def fill_tasks():
+    """补跑 12-08 全量因 100 min 预算跳过的单元（从本地拉回的 parts/ 对出缺哪些）。预计秒数：同一人同一模型另一窗口的实测秒数，
+    没有就 D1 650 s、D4 1100 s。D1 按预计秒数贪心分 2 个任务，D4 1 个任务，各 4 卡、每卡 1 进程、不设预算。"""
+    import glob
+    import os
+    import re
+    out = ROOT.parent / "out" / "runs"
+    sec = {}
+    for f in glob.glob(str(out / "P120_layersel_d*" / "*9bda193" / "log.txt")):
+        for line in open(f, encoding="utf-8"):
+            m = re.search(r"(sub-\S+) OK n=\d+ cand=\d+ (\d+)s", line)
+            if m:
+                sec[m.group(1)] = int(m.group(2))
+    res = {}
+    for ds, groups in FULL.items():
+        have = {os.path.basename(p)[:-len("_metrics.csv")]
+                for p in glob.glob(str(out / f"P120_layersel_{ds}" / "*9bda193" / "parts" / "*_metrics.csv"))}
+        miss = []
+        for _, subs in groups:
+            for s in subs.split():
+                for mo in ("reve", "labram", "cbramod"):
+                    for w in ("W1", "W4"):
+                        if f"sub-{s}_{mo}_{w}" not in have:
+                            other = f"sub-{s}_{mo}_{'W4' if w == 'W1' else 'W1'}"
+                            miss.append((f"{s}:{mo}:{w}", sec.get(other, 650 if ds == "d1" else 1100)))
+        res[ds] = miss
+    return res
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--bench", action="store_true")
+    ap.add_argument("--fill", action="store_true")
     a = ap.parse_args()
     make_cfgs()
-    if a.bench:
+    if a.fill:
+        miss = fill_tasks()
+        tasks, info = [], []
+        for ds, n_task in (("d1", 2), ("d4", 1)):
+            bins = [[] for _ in range(n_task)]
+            for u, e in sorted(miss[ds], key=lambda x: -x[1]):
+                min(bins, key=lambda b: sum(x[1] for x in b)).append((u, e))
+            for i, b in enumerate(bins, 1):
+                name = f"{ds}_fill{i}"
+                units = " ".join(f"{u}:{e}" for u, e in b)
+                tasks.append((name, ds, f"--exp configs/experiments/P120_layersel_{ds}.yaml --units {units} --tag {name}", 120))
+                info.append(f"{name} {len(b)} 单元 约 {sum(e for _, e in b) / 4 / 60:.0f} min（4 卡）")
+        make_wf("pvb-p120-fill", tasks, GPU,
+                "# pvb-p120-fill：补跑 12-08 P120 全量因 100 min 预算跳过的单元（D1 42 个、D4 14 个，都是 LaBraM / CBraMod）。由 tools/make_p120.py --fill 生成，不要手改\n"
+                "# 每任务 4 卡、每卡 1 进程、不设预算；运行目录名带任务后缀（_d1_fill1 等），不再撞名。" + "；".join(info) + "\n"
+                "# 核对：每个任务 SUMMARY_P120 units_ok=全部\n")
+        print("工作流 workflows/pvb-p120-fill.yaml；" + "；".join(info))
+    elif a.bench:
         # bench-1（7560f89，不开 MPS）：REVE 3 进程 1445 s/单元、CBraMod 4 进程 451 s/单元，与单进程几乎相同（分时轮流）
         # bench-2：开 MPS 再测（先 CBraMod 4 进程，与 bench-1 直接对比；再 REVE 4 进程、CBraMod 8 进程看能堆到多少）
         args = ("--groups cbramod:4:283,711,718,728 reve:4:283,711,718,728 "

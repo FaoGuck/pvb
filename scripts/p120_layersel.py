@@ -187,6 +187,8 @@ def main():
     ap.add_argument("--emb-dir")
     ap.add_argument("--out-root")
     ap.add_argument("--mps", action="store_true", help="开 CUDA MPS（一卡多进程时用）")
+    ap.add_argument("--units", nargs="*", help="补跑：只跑这些单元，格式 被试:模型:窗口[:预计秒数]（按预计秒数从大到小排）；给了就不用 --subjects/--models/--windows")
+    ap.add_argument("--tag", default="", help="运行目录名后缀（同一分钟启动的几个任务不撞名；12-08 全量 D1 4 个任务撞进同一目录）")
     a = ap.parse_args()
     mps_msg = mps_start() if a.mps else "mps 未开"
 
@@ -205,10 +207,15 @@ def main():
     n_gpu = torch.cuda.device_count()
     procs = a.procs or max(1, n_gpu)
     devs = [f"cuda:{i % n_gpu}" for i in range(procs)] if n_gpu else ["cpu"] * procs
-    rd = runs.new_run_dir(out_root, cfg["exp_id"])
+    if a.tag:
+        ts = time.strftime("%Y%m%d-%H%M")
+        rd = Path(out_root) / "runs" / cfg["exp_id"] / f"{ts}_{runs.git_commit()[:7]}_{a.tag}"
+        rd.mkdir(parents=True, exist_ok=False)
+    else:
+        rd = runs.new_run_dir(out_root, cfg["exp_id"])
     parts = rd / "parts"
     parts.mkdir()
-    runs.write_snapshot(rd, {**cfg, "_resolved": {"devices": devs, "subjects_arg": a.subjects, "models": models,
+    runs.write_snapshot(rd, {**cfg, "_resolved": {"devices": devs, "subjects_arg": a.subjects, "units_arg": a.units, "models": models,
                                                  "windows": windows, "git": runs.git_commit(), "run_id": os.environ.get("PRJ_RUN_ID")}})
     log = runs.Log(rd)
     log(f"[P120] {mps_msg}")
@@ -219,6 +226,14 @@ def main():
     weight = {"reve": 3, "labram": 1, "cbramod": 1}
     jobs = sorted(((s, mo, w) for s in subs for mo in models for w in windows),
                   key=lambda j: (-weight.get(j[1], 1), j[2] != "W4", j[0]))
+    if a.units:
+        us = [u.split(":") for u in a.units]
+        us = sorted(us, key=lambda u: -float(u[3]) if len(u) > 3 else 0)
+        jobs = [(u[0].removeprefix("sub-"), u[1], u[2]) for u in us]
+        assert all(j[1] in cfg["select"] and j[0] not in excl for j in jobs), "补跑单元里有未知模型或被排除的被试"
+        subs = sorted({j[0] for j in jobs})
+        models = sorted({j[1] for j in jobs})
+        windows = sorted({j[2] for j in jobs})
     deadline = time.time() + a.budget_min * 60
     log(f"[P120] exp={cfg['exp_id']} run_dir={rd} gpus={n_gpu} procs={procs} subjects={len(subs)}（排除 {sorted(excl)}）"
         f" models={models} windows={windows} units={len(jobs)} n_perm={n_perm} budget_min={a.budget_min}")

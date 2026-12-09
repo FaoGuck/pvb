@@ -1,6 +1,7 @@
 @echo off
 rem 来自 S2R 505b298 的 tools/pull_*.bat，2026-11-26 复制并改前缀为 pvb/
 chcp 65001 >nul
+rem 2026-12-09 起日常用 pull_run.bat <运行编号>（只拉那次运行回传的文件，十几秒）；本文件遍历整个 data/ out/（约 30 分钟），只在补齐时偶尔用
 rem Download Bucket pvb/data/ and pvb/out/  ->  local data\ and out\   (only new/changed files, never deletes)
 rem data/raw/ (42 GB) is excluded on purpose.
 rem Big binary intermediates (*.h5 *.npy *.pt) stay in the Bucket by default (external link is ~2-4 MB/s); *.npz always stays there.
@@ -52,12 +53,14 @@ if exist "%ROOT%\out\logs\winscp_pull.log" del "%ROOT%\out\logs\winscp_pull.log"
   "exit"
 set "RC=%ERRORLEVEL%"
 echo.
-findstr /C:"(ESkipFile)" "%ROOT%\out\logs\winscp_pull.log" >nul
-if not errorlevel 1 goto skipped
+rem 2026-12-09：WinSCP 6.7 把“被 filemask 排除”（raw/、*.npz…）也记成 (ESkipFile)，紧跟在 "excluded from transfer" 后面 → 不算；
+rem 只有前一行不是 excluded 的 (ESkipFile) 才是真的没更新（文件被占用等）
+powershell -NoProfile -Command "$l=Get-Content -LiteralPath '%ROOT%\out\logs\winscp_pull.log' -Encoding UTF8; $n=0; for($i=1;$i -lt $l.Count;$i++){ if($l[$i] -like '*(ESkipFile)*' -and $l[$i-1] -notlike '*excluded from transfer*'){ $n++ } }; exit [int]($n -gt 0)"
+if errorlevel 1 goto skipped
 if not "%RC%"=="0" (echo PULL FINISHED WITH ERRORS - see out\logs\winscp_pull.log) else (echo PULL OK)
 goto done
 :skipped
 echo WARNING: these files were NOT updated. Close any program that has them open, e.g. an image viewer, then run again:
-findstr /C:"(ESkipFile)" "%ROOT%\out\logs\winscp_pull.log"
+powershell -NoProfile -Command "$l=Get-Content -LiteralPath '%ROOT%\out\logs\winscp_pull.log' -Encoding UTF8; for($i=1;$i -lt $l.Count;$i++){ if($l[$i] -like '*(ESkipFile)*' -and $l[$i-1] -notlike '*excluded from transfer*'){ $l[$i-1] } }"
 :done
 pause

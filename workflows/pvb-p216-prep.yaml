@@ -50,9 +50,13 @@ workflow:
           echo "venv sha256 不符: $GOT"
         fi
         PY=/osmo/run/workspace/envs/s2r/bin/python
-        # MEF3 读取库（只在转换这一步用，不进环境包）
-        $PY -m pip install --no-cache-dir pymef 2>&1 | tail -2
-        $PY -c "import pymef, numpy; print('pymef', getattr(pymef, '__version__', '?'), 'numpy', numpy.__version__)" || ENV_OK=FAIL
+        # MEF3 读取库（只在转换这一步用，不进环境包）。12-09 修：pvb-p216-prep-1 不带 --no-deps 时 pip 把环境的
+        # numpy 1.x 升到 2.2.6，pandas / pyarrow 随之失效（P202 写不了 parquet）→ 只装 pymef 本身，装前装后 numpy 版本必须相同
+        NPV0=$($PY -c 'import numpy; print(numpy.__version__)')
+        $PY -m pip install --no-cache-dir --no-deps pymef 2>&1 | tail -2
+        NPV1=$($PY -c 'import numpy; print(numpy.__version__)')
+        echo "numpy 装前 $NPV0 装后 $NPV1"; [ "$NPV0" = "$NPV1" ] || ENV_OK=FAIL
+        $PY -c "import pymef, numpy, pandas, pyarrow; print('pymef', getattr(pymef, '__version__', '?'), 'numpy', numpy.__version__, 'pyarrow', pyarrow.__version__)" || ENV_OK=FAIL
 
         # 2. 代码（复制一份，可写）
         cp -a {{input:1}}/. $PRJ_CODE/ && [ -f "$PRJ_CODE/$PRJ_STEP" ] && CODE_OK=OK

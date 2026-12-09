@@ -74,9 +74,13 @@ def make_workflow():
     cv = cv.replace("export PRJ_RUN_ID={{workflow_id}}_t2raw", "export PRJ_RUN_ID={{workflow_id}}_convert")
     cv = cv.replace("        PY=/osmo/run/workspace/envs/s2r/bin/python\n",
                     "        PY=/osmo/run/workspace/envs/s2r/bin/python\n"
-                    "        # MEF3 读取库（只在转换这一步用，不进环境包）\n"
-                    "        $PY -m pip install --no-cache-dir pymef 2>&1 | tail -2\n"
-                    "        $PY -c \"import pymef, numpy; print('pymef', getattr(pymef, '__version__', '?'), 'numpy', numpy.__version__)\" || ENV_OK=FAIL\n")
+                    "        # MEF3 读取库（只在转换这一步用，不进环境包）。12-09 修：pvb-p216-prep-1 不带 --no-deps 时 pip 把环境的\n"
+                    "        # numpy 1.x 升到 2.2.6，pandas / pyarrow 随之失效（P202 写不了 parquet）→ 只装 pymef 本身，装前装后 numpy 版本必须相同\n"
+                    "        NPV0=$($PY -c 'import numpy; print(numpy.__version__)')\n"
+                    "        $PY -m pip install --no-cache-dir --no-deps pymef 2>&1 | tail -2\n"
+                    "        NPV1=$($PY -c 'import numpy; print(numpy.__version__)')\n"
+                    "        echo \"numpy 装前 $NPV0 装后 $NPV1\"; [ \"$NPV0\" = \"$NPV1\" ] || ENV_OK=FAIL\n"
+                    "        $PY -c \"import pymef, numpy, pandas, pyarrow; print('pymef', getattr(pymef, '__version__', '?'), 'numpy', numpy.__version__, 'pyarrow', pyarrow.__version__)\" || ENV_OK=FAIL\n")
     link = "".join(f"        mkdir -p $PRJ_DATA/raw/{d} && cp -as {{{{input:{k + 2}}}}}/. $PRJ_DATA/raw/{d}/ || DATA_BAD=1\n"
                    for k, d in enumerate(SRC))
     cv = cv.replace(D5_DATA + data_echo,
@@ -124,7 +128,7 @@ def make_workflow():
            "# 由 tools/make_p216.py 从 pvb-p2full-t2.yaml 机械改写（2026-12-09），不手改。设计锁定见 00 第 14 节 2026-12-09、docs/17\n"
            "# 与 D5 分开：PRJ_DATA = data/p216、PRJ_OUT = out/p216 → Bucket pvb/data/p216/、pvb/out/p216/\n")
     out = hdr + head + cv + r + b + tail
-    for k in ("name: prep", "--stage raw", "--stage base", "p_p216_mayo.yaml", "pip install --no-cache-dir pymef", "pvb/data/raw/ds004774/"):
+    for k in ("name: prep", "--stage raw", "--stage base", "p_p216_mayo.yaml", "pip install --no-cache-dir --no-deps pymef", "pvb/data/raw/ds004774/"):
         assert k in out, k
     assert "ds004080" not in out.replace("p_d5_ds004080", ""), "还有 ds004080 的路径没换掉"
     (ROOT / "workflows/pvb-p216-prep.yaml").write_text(out, encoding="utf-8")

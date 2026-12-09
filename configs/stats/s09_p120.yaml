@@ -5,8 +5,16 @@
 # P120 的运行（全量跑完后填；一个数据集可以有几次运行，例如按模型分任务）
 
 p120_runs:
-  d1: []
-  d4: []
+  d1:
+  - P120_layersel_d1/20261208-1355_9bda193   # 全量 4 个任务撞进同一目录，从 parts/ 合并
+  - P120_layersel_d1/20261209-0040_32d5f7d_d1_fill1
+  - P120_layersel_d1/20261209-0041_32d5f7d_d1_fill2
+  d4:
+  - P120_layersel_d4/20261208-1359_9bda193
+  - P120_layersel_d4/20261208-1543_9bda193
+  - P120_layersel_d4/20261208-1544_9bda193
+  - P120_layersel_d4/20261208-1546_9bda193
+  - P120_layersel_d4/20261209-0041_32d5f7d_d4_fill1
 
 ref_runs:
   d1:

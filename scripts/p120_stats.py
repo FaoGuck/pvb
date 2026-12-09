@@ -34,8 +34,16 @@ TARGETS = ["y_cont", "y_bin"]
 DS = ["d1", "d4"]
 
 
+def read_run(out: Path, rd: str, kind: str) -> pd.DataFrame:
+    """P120 运行有 parts/ 时从 parts/*_{kind}.csv 合并（12-08 全量 D1 4 个任务撞进同一目录，顶层文件被最后一个任务覆盖，
+    parts/ 完整）；没有 parts/（E106 等参照运行）就读顶层文件。"""
+    d = out / "runs" / rd
+    fs = sorted((d / "parts").glob(f"*_{kind}.csv")) if (d / "parts").is_dir() else []
+    return pd.concat([pd.read_csv(f) for f in fs], ignore_index=True) if fs else pd.read_csv(d / f"{kind}.csv")
+
+
 def load(out: Path, rd: str) -> pd.DataFrame:
-    m = pd.read_csv(out / "runs" / rd / "metrics.csv")
+    m = read_run(out, rd, "metrics")
     m = m[m["pca"].astype(str) == "none"].copy()
     m["layer"] = m["layer"].astype(str)
     m["gain"] = m["value"] - m["null_mean"]
@@ -166,7 +174,7 @@ def main():
     S = []
     for d in DS:
         for rd in cfg["p120_runs"][d]:
-            s = pd.read_csv(out / "runs" / rd / "selections.csv")
+            s = read_run(out, rd, "selections")
             S.append(s[~s["subject"].str.removeprefix("sub-").isin(excl[d])].assign(dataset=d))
     S = pd.concat(S, ignore_index=True)
     SF = S.groupby(["dataset", "model", "window", "target"]).agg(

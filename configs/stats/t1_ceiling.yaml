@@ -1,0 +1,36 @@
+# T1 上限（docs/15d；2026-12-09 Yunkai 确认“B 为主、A 为辅”，看数据之前写死）
+# scripts/t1_ceiling.py --cfg configs/stats/t1_ceiling.yaml
+# 输入 = 12-02 合并主检验的同一批试验与目标：keep_W3 的保留试验，y_cont = mep_resid，y_bin = block 内中位数切分（同 s08）
+
+datasets:
+  d1:
+    qc_dir: proj_S2R/data/interim/d1/qc        # 相对 proj 根（D:/proj_LLM/proj），只读
+    exclude: []
+  d4:
+    qc_dir: proj_PVB/data/interim/d4/qc
+    exclude: [CON015]                          # 同 s09_t1_merged.yaml：keep_W3 < 200，不进检验
+keep_column: keep_W3
+column: mep_resid
+
+# B（主）：非因果邻居 oracle。同一 block 内前后各 k 个保留试验（不含自己，允许用未来）的 y_cont 均值作预测
+#   y_cont → Spearman；y_bin → AUC（预测仍用邻居的 y_cont 均值）；置换 = block 内打乱 y 后重算（n_perm 次）
+oracle:
+  k_main: 5
+  k_extra: [1, 2, 10]
+  n_perm: 200
+
+# A（辅）：局部窗口分半信度。block 内按顺序互不重叠的 w 个保留试验为一窗（尾段不足 w 丢弃）；
+#   窗内奇 / 偶位次两半的 y_cont 均值，在全部窗口上算 Spearman ρ；SB = 2ρ/(1+ρ)（ρ ≤ 0 记 ρ，同 P203）；随机分半作核对
+split_half:
+  w_main: 10
+  w_extra: [4, 20]
+  n_random: 200
+
+n_boot: 10000      # 被试 bootstrap，中位数的 95% CI
+seed: 0
+
+# 对照：直接读合并主检验的运行（同一配置、同一变体、同一 exclude），不重算
+compare:
+  stats_cfg: configs/stats/s09_t1_merged.yaml
+  variant: main
+  predictors: [classical_W1, classical_W4, reve_W4, labram_W4, cbramod_W4, reve_W1, labram_W1, cbramod_W1, prev1, classical_W4_prev1]

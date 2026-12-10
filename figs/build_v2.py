@@ -1,7 +1,7 @@
 """12-10 重排版：正文 F3–F8、补充 S1–S5（F1、F2 由 fig1_design.py、fig2_ceilings.py 生成）。
 
 版式（Yunkai 12-10）：每图 ≤ 4 个小图；2 个左右并排、4 个 2 × 2、3 个“上 1 下 2”；双栏 174 mm，每个小图宽 ≥ 80 mm；
-字号下限 7 pt，轴标签与图例 8 pt。小图字母每张图从 a 起。各小图的画法在 panels.py（数据与计算与旧脚本相同）。
+字号 8–12 pt（Biological Psychiatry）。小图字母大写，每张图从 A 起。各小图的画法在 panels.py（数据与计算与旧脚本相同）。
 用法：D:/miniconda/envs/sleep_staging/python.exe -X utf8 pvb/figs/build_v2.py [F3 F4 … S5]（不带参数 = 全部）
 """
 from __future__ import annotations
@@ -36,11 +36,11 @@ def letters(fig, items, dx=0.0):
     for x0, y1, row, s in pos:
         top[row] = max(top.get(row, 0), y1)
     for x0, y1, row, s in pos:
-        fig.text(x0 + dx, top[row], s, fontsize=S.PL, fontweight="bold", va="bottom", ha="left", color=S.INK)
+        fig.text(x0 + dx, top[row], s.upper(), fontsize=S.PL, fontweight="bold", va="bottom", ha="left", color=S.INK)
 
 
 def title(ax, s, pad=6):
-    ax.set_title(s, loc="left", fontsize=8.5, pad=pad)
+    ax.set_title(s, loc="left", fontsize=9, pad=pad)
 
 
 # ------------------------------------------------------------------------------------------------- 正文
@@ -139,7 +139,7 @@ def f8():
     inv = fig.transFigure.inverted()
     yt = inv.transform((0, ax_c.title.get_window_extent().y0))[1]
     xd = ax_d.get_position().x0
-    hd = fig.text(xd, yt, "Sensitivity of TMS conclusions", fontsize=8.5, va="bottom")
+    hd = fig.text(xd, yt, "Sensitivity of TMS conclusions", fontsize=9, va="bottom")
     fig.text(xd, yt - 0.006, "filled = q < 0.05; numbers = significant / tested", fontsize=S.ANN, color=S.INK2,
              va="top")
     letters(fig, [(ax_a, "a"), (ax_b, "b"), (ax_c, "c", "r2"), (ax_d, "d", "r2")])
@@ -148,12 +148,12 @@ def f8():
 
 # ------------------------------------------------------------------------------------------------- 补充
 def s1():
-    fig = plt.figure(figsize=(S.W2, 6.3 * IN))
-    gs = fig.add_gridspec(2, 2, height_ratios=[1, 1.05], hspace=0.55, wspace=0.62, left=0.13, right=0.9,
-                          bottom=0.12, top=0.93)
+    fig = plt.figure(figsize=(S.W2, 8.2 * IN))
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.75, 1.0], hspace=0.32, wspace=0.62, left=0.13, right=0.88,
+                          bottom=0.09, top=0.95)
     ax_a = P.s_readout_grid(fig, gs[0, :])
-    ax_a.text(0.0, 1.13, "(Distance + model) − (distance + connectivity) under alternative readouts (patient median)", transform=ax_a.transAxes,
-              fontsize=8.5, va="bottom")
+    ax_a.text(0.0, 1.2, "(Distance + model) − (distance + connectivity) under alternative readouts (patient median)", transform=ax_a.transAxes,
+              fontsize=9, va="bottom")
     ax_b = fig.add_subplot(gs[1, 0])
     P.s_p208(ax_b)
     title(ax_b, "Perturbation-conditioned fine-tuning")

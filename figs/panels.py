@@ -606,7 +606,7 @@ def me_p117(fig, spec):
         ax.set_xlim(-0.6, len(variants) - 0.4)
         ax.set_ylim(-4.2, 6.6)
         ax.set_yticks([-4, -2, 0, 2, 4])
-        ax.set_title(title, loc="left", fontsize=S.ANN + 0.5, pad=3)
+        ax.set_title(title, loc="left", fontsize=S.ANN, pad=3)
         S.ygrid(ax)
         if i % 2 == 0:
             ax.set_ylabel("Pooled Z")
@@ -618,7 +618,7 @@ def me_p117(fig, spec):
 
 
 # =====================================================================================================  补充 T2
-def _grid(ax, px, ref, suffix, show_y):
+def _grid(ax, px, ref, suffix, show_y, show_x=True):
     READ = [("P206", "Main"), ("R1_tok", "Token conn."), ("R2_first", "Early layer"), ("R2_mid", "Mid layer"),
             ("R3_npc8", "PCA 8"), ("R3_npc16", "PCA 16"), ("R3_npc64", "PCA 64"), ("R3_npc128", "PCA 128"),
             ("R4_gbt", "GBT head")]
@@ -647,7 +647,7 @@ def _grid(ax, px, ref, suffix, show_y):
             else:
                 ax.text(j, i, "n/a", ha="center", va="center", fontsize=S.ANN, color=S.INK2)
     ax.set_xticks(range(len(READ)))
-    ax.set_xticklabels([r[1] for r in READ], rotation=40, ha="right", rotation_mode="anchor")
+    ax.set_xticklabels([r[1] for r in READ] if show_x else [], rotation=30, ha="right", rotation_mode="anchor")
     ax.set_yticks(range(len(T2M)))
     ax.set_yticklabels([m[1] for m in T2M] if show_y else [])
     ax.tick_params(length=0)
@@ -661,13 +661,14 @@ def s_readout_grid(fig, spec):
     px = px[(px["metric"] == MET) & (px["compare"] == "B0+M − B0+B2")]
     ref = pd.read_csv(SUM / "p206x_p206ref.csv")
     ref = ref[(ref["metric"] == MET) & (ref["compare"] == "B0+M − B0+B2")]
-    gd = spec.subgridspec(1, 2, wspace=0.05)
+    # 上下叠放（双栏宽下每格够放 8 pt 数字）
+    gd = spec.subgridspec(2, 1, hspace=0.18)
     ax0 = fig.add_subplot(gd[0])
-    _grid(ax0, px, ref, "", True)
-    ax0.set_title("Pretrained", loc="left", fontsize=8)
+    _grid(ax0, px, ref, "", True, show_x=False)
+    ax0.set_title("Pretrained", loc="left", fontsize=9)
     ax1 = fig.add_subplot(gd[1])
-    _grid(ax1, px, ref, "-rand", False)
-    ax1.set_title("Random initialisation", loc="left", fontsize=8)
+    _grid(ax1, px, ref, "-rand", True)
+    ax1.set_title("Random initialization", loc="left", fontsize=9)
     return ax0
 
 

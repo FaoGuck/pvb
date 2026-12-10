@@ -54,7 +54,7 @@ def main():
     A = S.ANN
 
     # ---- a：两种刺激
-    ax.text(1, H - 2, "a", fontsize=S.PL, fontweight="bold", va="top")
+    ax.text(1, H - 2, "A", fontsize=S.PL, fontweight="bold", va="top")
     ax.text(6, H - 2, "Two real perturbations, one protocol", fontsize=9, va="top")
     rows = [
         (56, "TMS → MEP", "TMS-1 (n = 20), TMS-2 (n = 12)", "TMS pulse\nover M1",
@@ -64,7 +64,7 @@ def main():
     ]
     bh = 21
     for y0, ttl, sub, stim, obs, resp, kind in rows:
-        ax.text(2, y0 + bh + 7.5, ttl, fontsize=8.5, fontweight="bold", va="bottom")
+        ax.text(2, y0 + bh + 7.5, ttl, fontsize=9, fontweight="bold", va="bottom")
         ax.text(2, y0 + bh + 2.5, sub, fontsize=A, color=S.INK2, va="bottom")
         box(ax, 2, y0, 19, bh, S.C["ceiling"], tint=0.06)
         ax.text(11.5, y0 + bh / 2, stim, ha="center", va="center", fontsize=A, linespacing=1.25)
@@ -82,7 +82,7 @@ def main():
     ax.plot([87.5, 87.5], [3, H - 4], color=S.GRID, lw=0.9)
 
     # ---- b：预测器阶梯
-    ax.text(90, H - 2, "b", fontsize=S.PL, fontweight="bold", va="top")
+    ax.text(90, H - 2, "B", fontsize=S.PL, fontweight="bold", va="top")
     ax.text(95, H - 2, "Predictor ladder (same folds, same readout)", fontsize=9, va="top")
     ladder = [
         ("Ceiling", ["split-half reliability (SPES); shared-state reference (TMS)"], S.C["ceiling"]),
@@ -90,7 +90,7 @@ def main():
         ("Classical features", ["band power (TMS); inter-electrode connectivity (SPES)"], S.C["classical"]),
         ("Foundation models", ["REVE, LaBraM, CBraMod (TMS); BrainBERT, PopT, MVPFormer,",
                                "Chronos, MOMENT (SPES): frozen, layer sweep, fine-tuned"], S.C["model"]),
-        ("Random initialisation", ["same architectures, untrained weights"], S.C["random"]),
+        ("Random initialization", ["same architectures, untrained weights"], S.C["random"]),
         ("Brain state / linear response", ["μ phase and power (TMS); linear response (SPES)"], S.C["linresp"]),
     ]
     yy = H - 9
@@ -99,7 +99,7 @@ def main():
         h = 4.4 + lh * (1 + len(desc))
         yy -= h
         box(ax, 91, yy, 82, h - 1.4, col, tint=0.12)
-        ax.text(93, yy + h - 2.6, name, fontsize=7.5, fontweight="bold", va="top")
+        ax.text(93, yy + h - 2.6, name, fontsize=9, fontweight="bold", va="top")
         ax.text(93, yy + h - 2.6 - lh - 0.4, "\n".join(desc), fontsize=A, va="top", linespacing=1.25)
     ax.text(132, 6, "Score: cross-validated Spearman ρ (TMS: minus permutation-null mean);\n"
                     "paired Wilcoxon vs. classical, BH-FDR; criteria locked in advance",

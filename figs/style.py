@@ -25,7 +25,7 @@ INK = "#191919"
 INK2 = "#666666"
 GRID = "#e6e6e6"
 MM = 1 / 25.4
-W2 = 174 * MM      # 双栏宽
+W2 = 190 * MM      # 双栏宽（12-10 改投 Biological Psychiatry：单栏 90、1.5 栏 140、双栏 190 mm；原 Brain Stimulation 为 174）
 W1 = 85 * MM       # 单栏宽
 
 OUT = Path(__file__).resolve().parents[2] / "out" / "figs"
@@ -46,14 +46,15 @@ def setup():
 
 
 def setup_large():
-    """12-10 重排版式（Yunkai：每图 ≤ 4 个小图、放大）：每个小图宽 ≥ 80 mm；字号下限 7 pt，轴标签与图例 ≥ 8 pt。"""
+    """12-10 重排版式（Yunkai：每图 ≤ 4 个小图、放大）：每个小图宽 ≥ 80 mm。
+    Biological Psychiatry 规范：字号 8–12 pt、全图统一（刻度 / 注释 / 图例 8，轴标签 / 小标题 9，小图字母 11 粗体大写）。"""
     global ANN, PL
     setup()
     mpl.rcParams.update({
-        "font.size": 7, "axes.titlesize": 8, "axes.labelsize": 8, "xtick.labelsize": 7, "ytick.labelsize": 7,
+        "font.size": 8, "axes.titlesize": 9, "axes.labelsize": 9, "xtick.labelsize": 8, "ytick.labelsize": 8,
         "legend.fontsize": 8, "axes.linewidth": 0.7, "xtick.major.size": 3, "ytick.major.size": 3,
     })
-    ANN, PL = 7, 10
+    ANN, PL = 8, 11
 
 
 def panel_label(ax, s, x=-0.16, y=1.04):

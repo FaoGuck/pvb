@@ -29,6 +29,8 @@ W2 = 174 * MM      # 双栏宽
 W1 = 85 * MM       # 单栏宽
 
 OUT = Path(__file__).resolve().parents[2] / "out" / "figs"
+ANN = 6          # 图内注释字号（setup_large 后为 7）
+PL = 9           # 小图字母字号（setup_large 后为 10）
 
 
 def setup():
@@ -43,8 +45,19 @@ def setup():
     })
 
 
+def setup_large():
+    """12-10 重排版式（Yunkai：每图 ≤ 4 个小图、放大）：每个小图宽 ≥ 80 mm；字号下限 7 pt，轴标签与图例 ≥ 8 pt。"""
+    global ANN, PL
+    setup()
+    mpl.rcParams.update({
+        "font.size": 7, "axes.titlesize": 8, "axes.labelsize": 8, "xtick.labelsize": 7, "ytick.labelsize": 7,
+        "legend.fontsize": 8, "axes.linewidth": 0.7, "xtick.major.size": 3, "ytick.major.size": 3,
+    })
+    ANN, PL = 7, 10
+
+
 def panel_label(ax, s, x=-0.16, y=1.04):
-    ax.text(x, y, s, transform=ax.transAxes, fontsize=9, fontweight="bold", va="bottom", ha="left", color=INK)
+    ax.text(x, y, s, transform=ax.transAxes, fontsize=PL, fontweight="bold", va="bottom", ha="left", color=INK)
 
 
 def ygrid(ax):
@@ -64,13 +77,13 @@ def strip(ax, xs: float, vals, color, rng, width=0.28, size=6, alpha=0.75, media
         ax.plot([xs + width * 0.75, xs + width * 0.75], [q1, q3], color=INK, lw=1.0, zorder=4, solid_capstyle="round")
         ax.plot([xs - width * 0.7, xs + width * 0.7], [med, med], color=INK, lw=1.4, zorder=5, solid_capstyle="round")
         if label_median:
-            ax.text(xs + width * 0.85, med, fmt.format(med), fontsize=6, color=INK, va="center", ha="left")
+            ax.text(xs + width * 0.85, med, fmt.format(med), fontsize=ANN, color=INK, va="center", ha="left")
     return med
 
 
 def top_label(ax, x, text, y=0.985):
     """把数值写在该列上方的一条带里（轴坐标 y），不压在点上。"""
-    ax.text(x, y, text, transform=ax.get_xaxis_transform(), ha="center", va="top", fontsize=6, color=INK)
+    ax.text(x, y, text, transform=ax.get_xaxis_transform(), ha="center", va="top", fontsize=ANN, color=INK)
 
 
 def save(fig, name: str):

@@ -272,7 +272,7 @@ def t2_readouts(ax, rng):
             off = 0.14 if mkr == "o" else -0.14
             ax.plot([r["ci_lo"], r["ci_hi"]], [-yy + off] * 2, color=col, lw=1.4)
             ax.plot(r["median"], -yy + off, marker=mkr, ms=4.6, color=col, mec="white", mew=0.5)
-        ylabs.append("MVPFormer-S, full fine-tuning" if mode == "A" else "MVPFormer-S, last 2 blocks")
+        ylabs.append("MVPFormer-S, cross-patient FT" if mode == "A" else "MVPFormer-S, within-patient FT")
         yy += 1
     ticks = [-i for i in range(len(rows))] + [-(len(rows) + 0.4), -(len(rows) + 1.4)]
     ax.set_yticks(ticks)
@@ -457,14 +457,14 @@ def sim_h(ax):
     ax.axhline(0, color=S.INK2, lw=0.6, ls=(0, (2, 2)))
     yb = sg[(sg["compare"] == "B0+B4 − B0") & (sg["noise"] == "low") & (sg["h"] == 1.0)]["median"].iloc[0]
     ax.text(1.03, yb, "Linear resp.\nover distance", fontsize=S.ANN, va="center", ha="left")
-    ax.text(1.03, -0.012, "Linear resp. over\nall baselines", fontsize=S.ANN, va="center", ha="left")
+    ax.text(1.03, -0.032, "Linear resp. over\nall baselines", fontsize=S.ANN, va="center", ha="left")
     ax.plot([], [], color=S.INK2, ls="-", label="Low obs. noise")
     ax.plot([], [], color=S.INK2, ls="--", label="High obs. noise")
     ax.legend(frameon=False, loc="upper right", handlelength=2.2, borderaxespad=0.1)
     ax.set_xlim(-0.05, 1.45)
     ax.spines["bottom"].set_bounds(0, 1)
     ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0])
-    ax.set_ylim(-0.04, 0.36)
+    ax.set_ylim(-0.065, 0.36)
     ax.set_xlabel("Hidden-pathway fraction h", labelpad=2)
     ax.set_ylabel("Δ Spearman ρ (median, n = 20)")
     S.ygrid(ax)
@@ -502,7 +502,7 @@ def _cat_color(label):
 
 NICE = {"classical_W1": "Classical 1 s", "classical_W4": "Classical 4 s", "reve_W1": "REVE 1 s", "reve_W4": "REVE 4 s",
         "labram_W1": "LaBraM 1 s", "labram_W4": "LaBraM 4 s", "cbramod_W1": "CBraMod 1 s",
-        "cbramod_W4": "CBraMod 4 s", "reve_c4_W4": "REVE 4 s (4-segment)", "random_reve_W4": "Random REVE",
+        "cbramod_W4": "CBraMod 4 s", "reve_c4_W4": "REVE 4 s (M1 pool)", "random_reve_W4": "Random REVE",
         "random_labram_W4": "Random LaBraM", "random_cbramod_W4": "Random CBraMod", "prev1": "Previous MEP",
         "classical_W4_prev1": "Classical + prev."}
 
@@ -703,11 +703,12 @@ def s_p208(ax):
     ax.set_yticklabels([r[2] for r in rows])
     ax.axvline(0, color=S.INK2, lw=0.6, ls=(0, (2, 2)))
     ax.set_xlabel("Δ Spearman ρ (median, 95% CI)", labelpad=2)
-    ax.plot([], [], marker="o", color=S.INK2, ls="none", ms=4.2, label="Full fine-tuning")
-    ax.plot([], [], marker="s", color=S.INK2, ls="none", ms=4.2, label="Last 2 blocks")
+    ax.plot([], [], marker="o", color=S.INK2, ls="none", ms=4.2, label="Cross-patient")
+    ax.plot([], [], marker="s", color=S.INK2, ls="none", ms=4.2, label="Within-patient")
     ax.plot([], [], color=S.C["model"], lw=1.6, label="Pretrained")
     ax.plot([], [], color=S.C["random"], lw=1.6, label="Random init.")
-    ax.legend(frameon=False, loc="lower right", ncol=1, handlelength=1.2, borderaxespad=0.1)
+    ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=4, handlelength=1.2,
+              borderaxespad=0.0, columnspacing=0.8, handletextpad=0.3)
     ax.set_ylim(-len(rows) + 0.4, 0.6)
     ax.set_xlim(-0.16, 0.16)
     hgrid(ax)
@@ -843,7 +844,8 @@ def s_p123(ax):
     ax.axhline(0, color=S.INK2, lw=0.6, ls=(0, (2, 2)))
     ax.set_xlabel("Lag (trials)", labelpad=2)
     ax.set_ylabel("Autocorrelation (subject median)")
-    ax.legend(frameon=False, ncol=2, loc="upper right", handlelength=1.6, borderaxespad=0.1, columnspacing=0.8)
+    ax.legend(frameon=False, ncol=2, loc="upper right", handlelength=1.1, borderaxespad=0.1, columnspacing=0.6,
+              handletextpad=0.3)
     ax.set_ylim(-0.1, 0.6)
     S.ygrid(ax)
 
@@ -865,14 +867,14 @@ def s_p120_all(ax):
     n_above = int(((fx["diff_q"] < 0.05) & (fx["diff_Z"] > 0)).sum())
     ax.text(0.02, 0.97, f"{n_above}/{n_all} > classical, {n_below}/{n_all} < classical (q < 0.05)",
             transform=ax.transAxes, fontsize=S.ANN, va="top")
-    ax.set_ylim(-5.6, 1.6)
+    ax.set_ylim(-4.3, 1.6)
     ax.set_xlabel("Relative layer depth", labelpad=2)
     ax.set_ylabel("Model − classical, pooled Z")
-    ax.plot([], [], ls=":", color=S.C["model"], label="1 s, mean")
-    ax.plot([], [], ls="-", color=S.C["model"], label="4 s, mean")
-    ax.plot([], [], ls="--", color=S.C["model"], label="4 s, 4-seg.")
+    ax.plot([], [], ls=":", color=S.C["model"], label="1 s, mean pool")
+    ax.plot([], [], ls="-", color=S.C["model"], label="4 s, mean pool")
+    ax.plot([], [], ls="--", color=S.C["model"], label="4 s, M1 pool")
     for mk, name, mkr in T1M:
         ax.scatter([], [], marker=mkr, s=11, color=S.C["model"], label=name)
-    ax.legend(frameon=False, ncol=3, loc="lower center", handlelength=2.0, borderaxespad=0.1, columnspacing=0.8,
-              handletextpad=0.4)
+    ax.legend(frameon=False, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.2), handlelength=2.0,
+              borderaxespad=0.0, columnspacing=0.8, handletextpad=0.4)
     S.ygrid(ax)

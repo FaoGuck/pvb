@@ -64,10 +64,10 @@ def f4():
     P.t1_model_vs_cls(ax_a, np.random.default_rng(0))
     title(ax_a, "Frozen foundation models vs. classical EEG (same window)", pad=14)
     ax_b = P.t1_layer_sweep(fig, gs[1, 0])
-    title(ax_b, "Layer sweep (4 s, mean-pool)")
+    title(ax_b, "Layer sweep (4-s window, mean pooling)")
     ax_c = fig.add_subplot(gs[1, 1])
     P.t1_datacurve(ax_c, "d1")
-    title(ax_c, "Learning curve (TMS-1, 4 s)")
+    title(ax_c, "Learning curve (TMS-1, 4-s window)")
     letters(fig, [(ax_a, "a"), (ax_b, "b"), (ax_c, "c")])
     S.save(fig, "F4_t1_models")
 
@@ -148,9 +148,9 @@ def f8():
 
 # ------------------------------------------------------------------------------------------------- 补充
 def s1():
-    fig = plt.figure(figsize=(S.W2, 6.0 * IN))
-    gs = fig.add_gridspec(2, 2, height_ratios=[1, 1.05], hspace=0.55, wspace=0.62, left=0.13, right=0.94,
-                          bottom=0.08, top=0.93)
+    fig = plt.figure(figsize=(S.W2, 6.3 * IN))
+    gs = fig.add_gridspec(2, 2, height_ratios=[1, 1.05], hspace=0.55, wspace=0.62, left=0.13, right=0.9,
+                          bottom=0.12, top=0.93)
     ax_a = P.s_readout_grid(fig, gs[0, :])
     ax_a.text(0.0, 1.13, "(Distance + model) − (distance + connectivity) under alternative readouts (patient median)", transform=ax_a.transAxes,
               fontsize=8.5, va="bottom")
@@ -181,7 +181,7 @@ def s3():
     gs = fig.add_gridspec(2, 2, hspace=0.45, wspace=0.42, left=0.1, right=0.98, bottom=0.08, top=0.94)
     ax_a = fig.add_subplot(gs[0, :])
     P.s_t1_readout(ax_a)
-    title(ax_a, "EEG embeddings encode local band power (4 s, TMS-1 + TMS-2)")
+    title(ax_a, "EEG embeddings encode local band power (4-s window, TMS-1 + TMS-2)")
     ax_b = fig.add_subplot(gs[1, 0])
     P.s_t1_varpart(ax_b)
     title(ax_b, "No model-unique MEP variance")
@@ -193,13 +193,13 @@ def s3():
 
 
 def s4():
-    fig = plt.figure(figsize=(S.W2, 3.1 * IN))
-    gs = fig.add_gridspec(1, 2, wspace=0.38, left=0.09, right=0.98, bottom=0.16, top=0.9)
+    fig = plt.figure(figsize=(S.W2, 3.5 * IN))
+    gs = fig.add_gridspec(1, 2, wspace=0.38, left=0.09, right=0.98, bottom=0.3, top=0.9)
     ax_a, ax_b = fig.add_subplot(gs[0]), fig.add_subplot(gs[1])
     P.s_p120_all(ax_a)
     title(ax_a, "Every layer × pooling × window")
     P.t1_datacurve(ax_b, "d4")
-    title(ax_b, "Learning curve (TMS-2, 4 s)")
+    title(ax_b, "Learning curve (TMS-2, 4-s window)")
     letters(fig, [(ax_a, "a"), (ax_b, "b")])
     S.save(fig, "S4_t1_layers_datacurve")
 

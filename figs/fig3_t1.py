@@ -97,7 +97,7 @@ def main():
     ax.set_xlabel("μ phase at TMS (deg)", labelpad=1)
     ax.set_ylabel("MEP residual (ln, median)")
     ax.set_title("μ phase, high-μ trials", loc="left", pad=12)
-    ax.legend(frameon=False, loc="upper center", ncol=2, handlelength=1.8, borderaxespad=0.1)
+    ax.legend(frameon=False, loc="upper right", ncol=1, handlelength=3.2, borderaxespad=0.1)
     ax.set_ylim(-0.3, 0.42)
     S.ygrid(ax)
     S.panel_label(ax, "b", x=-0.42)

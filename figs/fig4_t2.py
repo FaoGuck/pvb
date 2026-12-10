@@ -24,6 +24,7 @@ OUT = Path(__file__).resolve().parents[2] / "out"
 P206 = OUT / "runs/P206_eval_d5/20261202-0921_4479dca"
 P214 = OUT / "runs/P214_datacurve_d5/20261208-0416_b84136c"
 MET = "spearman_amp_resp"
+XL = (-0.32, 0.3)   # F4f 的横轴范围（超出的逐患者点钉在边上画箭头）
 MODELS = [("brainbert", "BrainBERT"), ("popt", "PopT"), ("mvpformer_s", "MVPFormer-S"), ("mvpformer_m", "MVPFormer-M"),
           ("chronos", "Chronos"), ("moment", "MOMENT")]
 CMP = {"a": "B0+M − B0", "b": "B0+M − B0+B2", "c": "B3+M − B3"}
@@ -168,8 +169,14 @@ def main():
         pts = sd[sd["model"] == mk]
         for mod, mkr in [("SEEG", "D"), ("ECoG", "v")]:
             pp = pts[pts["modality"] == mod]["diff"].values
-            ax.scatter(pp, np.full(len(pp), yv - 0.2), s=5, marker=mkr, color=S.C["model"], alpha=0.35, lw=0,
-                       zorder=2)
+            inr = (pp >= XL[0]) & (pp <= XL[1])
+            ax.scatter(pp[inr], np.full(inr.sum(), yv - 0.2), s=5, marker=mkr, color=S.C["model"], alpha=0.35,
+                       lw=0, zorder=2)
+            # 超出坐标范围的患者：钉在轴边，用指向外侧的箭头形标记
+            for v in pp[~inr]:
+                ax.scatter(XL[0] + 0.006 if v < XL[0] else XL[1] - 0.006, yv - 0.2, s=9,
+                           marker="<" if v < XL[0] else ">", color=S.C["model"], alpha=0.6, lw=0, zorder=2,
+                           clip_on=False)
         ax.plot([q["ci_lo"], q["ci_hi"]], [yv - 0.2] * 2, color=S.INK, lw=1.1, zorder=4)
         ax.plot(q["median"], yv - 0.2, marker="D", ms=3.4, color="white", mec=S.INK, mew=0.9, zorder=5)
         ax.text(1.0, yv, f"{q['q']:.2f}", transform=ax.get_yaxis_transform(), fontsize=5.6, va="center", ha="left")
@@ -179,7 +186,7 @@ def main():
     ax.set_yticklabels([m[1] for m in MODELS], fontsize=6)
     ax.set_ylim(-0.6, len(MODELS) + 0.5)
     ax.axvline(0, color=S.INK2, lw=0.6, ls=(0, (2, 2)))
-    ax.set_xlim(-0.32, 0.3)
+    ax.set_xlim(*XL)
     ax.set_xlabel("(B0 + M) − (B0 + B2), Δρ", labelpad=1)
     ax.set_title("External replication (Mayo)", loc="left", fontsize=7)
     ax.xaxis.grid(True, color=S.GRID, lw=0.5)

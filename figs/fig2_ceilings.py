@@ -30,8 +30,8 @@ def main():
     t1 = pd.read_csv(OUT / "summary/t1_ceiling_vs_predictors.csv")
     t1 = t1[t1["target"] == "y_cont"]
     items = [("ceiling_B_k5", "Shared-state ref.", S.C["ceiling"]), ("prev1", "Previous MEP", S.C["trivial"]),
-             ("classical_W4", "Classical EEG", S.C["classical"]),
-             ("classical_W4_prev1", "Classical + prev.", S.C["classical"])]
+             ("classical_W4", "Classical EEG (4 s)", S.C["classical"]),
+             ("classical_W4_prev1", "Classical (4 s) + prev.", S.C["classical"])]
     ax = axs[0]
     for di, (ds, name) in enumerate([("d1", "D1 (n = 20)"), ("d4", "D4 (n = 12)")]):
         base = di * (len(items) + 0.8)

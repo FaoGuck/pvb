@@ -88,7 +88,7 @@ def main():
     ax.text(94, 78.5, "Predictor ladder (same folds, same readout)", fontsize=7.2, va="top")
     ladder = [
         ("Ceiling", "split-half reliability (T2); shared-state reference (T1)", S.C["ceiling"]),
-        ("Trivial baselines", "previous MEP (T1); distance B0, population prior B1 (T2)", S.C["trivial"]),
+        ("Trivial baselines", "previous MEP (T1); distance B0, receiver prior B1 (T2)", S.C["trivial"]),
         ("Classical features", "band power (T1); inter-electrode connectivity B2 (T2)", S.C["classical"]),
         ("Foundation models", "REVE, LaBraM, CBraMod (T1); BrainBERT, PopT, MVPFormer,\n"
                               "Chronos, MOMENT (T2): frozen, layer sweep, fine-tuned", S.C["model"]),

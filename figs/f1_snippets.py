@@ -46,7 +46,7 @@ def tms(d: Path, meta: dict):
             ne, nm = int(4.5 * fe), (int(0.05 * fm), int(0.15 * fm))
             E = np.full((len(pul), len(pick), ne), np.nan, np.float32)
             M = np.full((len(pul), emg.shape[0], sum(nm)), np.nan, np.float32)
-            Ea = np.asarray(eeg[pick, :]); Ma = np.asarray(emg[:, :])
+            sp = sorted(pick); Ea = np.asarray(eeg[sp, :])[[sp.index(i) for i in pick]]; Ma = np.asarray(emg[:, :])   # h5py 要求下标递增
             for k, p in enumerate(pul):
                 ie, im = int(p) // (20000 // fe), int(p) // (20000 // fm)
                 if ie - ne >= 0:
@@ -82,7 +82,7 @@ def spes(d: Path, meta: dict):
 def main():
     d = runs.new_run_dir(OUT, "F1_snippets")
     meta, fail = {}, 0
-    for fn in (tms, spes):
+    for fn in ((tms,) if os.environ.get("F1_ONLY_TMS") else (tms, spes)):
         try:
             fn(d, meta)
         except Exception:

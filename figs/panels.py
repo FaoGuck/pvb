@@ -72,7 +72,7 @@ def t1_history(ax, rng):
     """旧 F3a：历史 vs 生理状态 vs 经典（逐被试）。"""
     tp, st = _t1_tp(), _t1_state()
     items = [("prev1", "Prev. MEP", S.C["trivial"], "tp"),
-             ("P2_phase_amp", "μ phase × amp.", S.C["linresp"], "st"),
+             ("P2_phase_amp", "μ phase–amp.", S.C["linresp"], "st"),
              ("P4_state", "μ/β state", S.C["linresp"], "st"),
              ("classical_W1", "Classical 1 s", S.C["classical"], "tp"),
              ("P5_state_prev1", "State + prev.", S.C["linresp"], "st")]
@@ -732,16 +732,17 @@ def s_p4(ax):
                    edgecolor="white", zorder=3)
         ax.text(1.02, -k, f"{int((d['q_family'] < 0.05).sum())}/{len(d)}", transform=ax.get_yaxis_transform(),
                 fontsize=S.ANN, va="center", ha="left")
-    ax.text(1.02, 0.75, "q < 0.05", transform=ax.get_yaxis_transform(), fontsize=S.ANN, va="center", ha="left")
+    ax.text(1.02, 0.6, "q < 0.05", transform=ax.get_yaxis_transform(), fontsize=S.ANN, va="center", ha="left")
     ax.set_yticks([-k for k in range(len(vars_))])
     ax.set_yticklabels([v[1] for v in vars_])
-    ax.set_ylim(-len(vars_) + 0.4, 1.6)
+    ax.set_ylim(-len(vars_) + 0.5, 0.9)
     ax.axvline(0, color=S.INK2, lw=0.6, ls=(0, (2, 2)))
     ax.set_xlim(-0.15, 0.17)
     ax.set_xlabel("Δ Spearman ρ (median)", labelpad=2)
     ax.scatter([], [], s=18, color=S.C["model"], label="Model − connectivity")
     ax.scatter([], [], s=22, marker="D", color=S.C["classical"], label="All baselines − distance")
-    ax.legend(frameon=False, loc="upper right", handletextpad=0.2, borderaxespad=0.0)
+    ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.45, -0.17), ncol=2, handletextpad=0.2,
+              borderaxespad=0.0, columnspacing=1.0)
     hgrid(ax)
 
 

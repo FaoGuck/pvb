@@ -59,8 +59,8 @@ def main():
     rows = [
         (56, "TMS → MEP", "TMS-1 (n = 20), TMS-2 (n = 12)", "TMS pulse\nover M1",
          "Pre-stimulus\nscalp EEG\n(1-s or 4-s window)", "MEP amplitude\n(log, drift-\ncorrected)", "mep"),
-        (16, "SPES → CCEP", "UMCU (n = 73); Mayo (n = 11, external)", "Single pulse\nto electrode\npair A",
-         "Inter-stimulus iEEG\n(training-fold\npairs only)", "N1 amplitude\nat recording\nsite B", "ccep"),
+        (16, "SPES → CCEP", "UMCU (n = 73); Mayo (n = 11, external)", "Single pulse\nto one\nelectrode\npair",
+         "Inter-stimulus iEEG\n(training-fold\npairs only)", "N1 amplitude\nat each\nrecording site", "ccep"),
     ]
     bh = 21
     for y0, ttl, sub, stim, obs, resp, kind in rows:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Fig 1 用的真实波形片段（2026-12-11，E 组作图；只为画图，不进任何分析）。
 
-TMS-2（ds004024，P111 的连续派生 h5）：sub-CON001 async4ms 的 run-03、run-05（左 M1 → 右 FDI，MEP 中位 ≈ 1.6–1.7 mV）
+TMS-2（ds004024，P111 的连续派生 h5）：sub-CON001 async4ms 的 run-04、run-06（右 M1 → 左 FDI；该被试分析用的一侧）
     每个脉冲：刺激前 4.5 s 的 EEG（C3 及其邻居、Cz、C4；1 000 Hz）+ 两导 EMG（−50 … +150 ms；5 000 Hz）
 UMCU（ds004080 原始 BrainVision）：sub-ccepAgeUMCU01 run-061233，刺激对 F55-F56（及相邻两对备用）
     每次刺激：全部 good ECoG 导联 −3.0 … +0.6 s（原始采样率）
@@ -25,8 +25,8 @@ from pvb.t2 import io_d5  # noqa: E402
 
 DATA, OUT = Path(os.environ["PRJ_DATA"]), Path(os.environ["PRJ_OUT"])
 TMS_DIR = DATA / "derived/d4/cont/sub-CON001/ses-async4ms"
-TMS_RUNS = ["run-03", "run-05"]
-EEG_CH = ["C3", "FC1", "FC5", "CP1", "CP5", "Cz", "C4"]
+TMS_RUNS = ["run-04", "run-06"]   # 12-14 改：CON001 分析用的是右 M1（偶数 run，左 FDI）
+EEG_CH = ["C4", "FC2", "FC6", "CP2", "CP6", "Cz", "C3"]
 UMCU_ROOT = DATA / "raw/ds004080"
 UMCU_SUB, UMCU_RUN = "sub-ccepAgeUMCU01", "061233"
 UMCU_PAIRS = ["F55-F56", "F54-F55", "F56-F57"]

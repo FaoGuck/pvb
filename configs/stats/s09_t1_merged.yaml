@@ -73,12 +73,43 @@ datasets:
       E108: E108_pool_d4_p117qt/20261208-0320_2fded7c
       E110: E110_history_d4_p117qt/20261208-0324_2fded7c
 
+  d1_p124cd:          # P124 去漂移变体（docs/21 第 1 节；E110 含 P125 预测器）
+    runs:
+      E104: E104_random_init_d1_p124cd/20261214-1022_91c113b
+      E106: E106_window_d1_p124cd/20261214-1004_91c113b
+      E106b: E106b_window_classical_d1_p124cd/20261214-0940_91c113b
+      E108: E108_pool_d1_p124cd/20261214-0943_91c113b
+      E110: E110_history_d1_p124cd/20261214-0947_91c113b
+  d1_p124ld:          # P124 去漂移变体（docs/21 第 1 节；E110 含 P125 预测器）
+    runs:
+      E104: E104_random_init_d1_p124ld/20261214-1011_91c113b
+      E106: E106_window_d1_p124ld/20261214-0955_91c113b
+      E106b: E106b_window_classical_d1_p124ld/20261214-0940_91c113b
+      E108: E108_pool_d1_p124ld/20261214-0943_91c113b
+      E110: E110_history_d1_p124ld/20261214-0946_91c113b
+  d4_p124cd:          # P124 去漂移变体（docs/21 第 1 节；E110 含 P125 预测器）
+    runs:
+      E104: E104_random_init_d4_p124cd/20261214-1034_91c113b
+      E106: E106_window_d4_p124cd/20261214-1016_91c113b
+      E106b: E106b_window_classical_d4_p124cd/20261214-0941_91c113b
+      E108: E108_pool_d4_p124cd/20261214-0945_91c113b
+      E110: E110_history_d4_p124cd/20261214-0949_91c113b
+  d4_p124ld:          # P124 去漂移变体（docs/21 第 1 节；E110 含 P125 预测器）
+    runs:
+      E104: E104_random_init_d4_p124ld/20261214-1019_91c113b
+      E106: E106_window_d4_p124ld/20261214-1002_91c113b
+      E106b: E106b_window_classical_d4_p124ld/20261214-0940_91c113b
+      E108: E108_pool_d4_p124ld/20261214-0945_91c113b
+      E110: E110_history_d4_p124ld/20261214-0948_91c113b
+
 variants:            # 名字 d1 / d4 用于 exclude 与报告；判定只看 main
   main: {d1: d1_tie, d4: d4_main}
   sval: {d1: d1_tie, d4: d4_sval}
   nd: {d1: d1_p117nd, d4: d4_p117nd}   # P117（docs/14）
   ql: {d1: d1_p117ql, d4: d4_p117ql}   # P117（docs/14）
   qt: {d1: d1_p117qt, d4: d4_p117qt}   # P117（docs/14）
+  cd: {d1: d1_p124cd, d4: d4_p124cd}   # P124（docs/21）
+  ld: {d1: d1_p124ld, d4: d4_p124ld}   # P124（docs/21）
 
 exclude:
   d4: [CON015]       # 锁定：D4 主分析 = 选中侧 keep_W3 ≥ 200（P112：CON015 只有 64），单列、不进检验
